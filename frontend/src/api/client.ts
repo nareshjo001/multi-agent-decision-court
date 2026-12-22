@@ -34,7 +34,9 @@ export const apiClient = {
   },
 
   async startCourt(caseId: string) {
-    const res = await axios.post(`${API_BASE}/cases/${caseId}/court/start`);
+    const res = await axios.post(`${API_BASE}/cases/${caseId}/court/start`, null, {
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+    });
     return res.data;
   },
 
@@ -43,12 +45,12 @@ export const apiClient = {
     return res.data;
   },
 
-  async getVerdict(caseId: string): Promise<{ verdict: VerdictData }> {
+  async getVerdict(caseId: string): Promise<{ verdict: VerdictData; run_id: string | null; historical_details?: string }> {
     const res = await axios.get(`${API_BASE}/cases/${caseId}/verdict`);
     return res.data;
   },
 
-  async submitReview(caseId: string, payload: { action: string; notes: string; override_reason?: string }) {
+  async submitReview(caseId: string, payload: { verdict_id: string; action: string; notes: string; override_reason?: string }) {
     const res = await axios.post(`${API_BASE}/cases/${caseId}/review`, payload);
     return res.data;
   },

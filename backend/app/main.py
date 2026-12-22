@@ -4,10 +4,12 @@ Implements Module 40 (API Design), Module 43 (Backend Structure), and Database L
 """
 
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from app.models.runs import recover_abandoned
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.config import settings
+from app.config import DEMO_ORIGINS, settings
 from app.models.database import init_db
 from app.api.cases import router as cases_router
 from app.api.court import router as court_router
@@ -19,6 +21,7 @@ from app.api.auth import router as auth_router
 async def lifespan(app: FastAPI):
     # Startup: Initialize Database Tables
     await init_db()
+    await recover_abandoned()
     yield
     # Shutdown: Clean up resources
 
@@ -30,11 +33,19 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Enable CORS for React frontend (Vite dev server default http://localhost:5173 or any port)
+
+@app.middleware("http")
+async def local_browser_only(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if origin and origin not in DEMO_ORIGINS:
+        return JSONResponse({"detail": "Unsupported origin"}, status_code=403)
+    return await call_next(request)
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=list(DEMO_ORIGINS),
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -59,4 +70,4 @@ async def health_check():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("app.main:app", host="127.0.0.1", port=8000, reload=True)

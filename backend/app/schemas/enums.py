@@ -17,6 +17,9 @@ class UserRole(str, Enum):
 class CaseState(str, Enum):
     DRAFT = "DRAFT"
     SUBMITTED = "SUBMITTED"
+    FAILED = "FAILED"
+    INCOMPLETE = "INCOMPLETE"
+    CANCELLED = "CANCELLED"
     ANALYZING = "ANALYZING"
     INVESTIGATING = "INVESTIGATING"
     DEBATING = "DEBATING"

@@ -64,6 +64,7 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
 
   const handleReview = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!verdict) return;
     if (!reviewNotes.trim()) {
       alert('Please provide review rationale notes.');
       return;
@@ -72,6 +73,7 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
     try {
       setSubmitting(true);
       await apiClient.submitReview(caseId, {
+        verdict_id: verdict.verdict_id,
         action: reviewAction,
         notes: reviewNotes,
         override_reason: overrideReason || undefined,

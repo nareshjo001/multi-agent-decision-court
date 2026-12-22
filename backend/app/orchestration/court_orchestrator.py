@@ -21,7 +21,6 @@ from app.schemas.court import (
     ReconciledEvidenceItem,
 )
 from app.decision_graph.graph_engine import DecisionGraph
-from app.memory.memory_manager import memory_manager
 from app.services.llm_provider import BaseLLMProvider, get_llm_provider
 from app.services.report_generator import ReportGenerator
 
@@ -45,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 
 class CourtEvent(BaseModel):
+    run_id: Optional[str] = None
     event_id: str = Field(default_factory=lambda: generate_id("EVT"))
     case_id: str
     phase: str
@@ -61,8 +61,16 @@ class CourtExecutionResult(BaseModel):
     report: FinalDecisionReport
     graph_data: Dict[str, Any]
     findings: List[AgentFinding]
+    arguments: List[Argument]
+    cross_examinations: List[CrossExaminationTurn]
     events: List[CourtEvent]
     duration_seconds: float
+
+
+class IncompleteCourt(Exception):
+    def __init__(self, reason: str, findings: List[AgentFinding]):
+        super().__init__(reason)
+        self.findings = findings
 
 
 class CourtOrchestrator:
@@ -110,8 +118,6 @@ class CourtOrchestrator:
         case_analyst = CaseAnalystAgent(self.provider)
         analysis_out, ca_findings = await case_analyst.analyze(case)
         all_findings.extend(ca_findings)
-        for f in ca_findings:
-            memory_manager.add_agent_finding(case_id, f)
 
         # Build initial Decision Graph
         graph = DecisionGraph.from_case(case)
@@ -138,7 +144,7 @@ class CourtOrchestrator:
             try:
                 return await asyncio.wait_for(coro, timeout=settings.LLM_TIMEOUT_SECONDS)
             except Exception as e:
-                logger.error(f"Agent {agent_name} failed: {e}")
+                reason = "timed out" if isinstance(e, TimeoutError) else "failed"
                 return None, [
                     AgentFinding(
                         case_id=case_id,
@@ -146,7 +152,7 @@ class CourtOrchestrator:
                         agent=agent_name,
                         target_id=case.proposed_decision,
                         status="ERROR",
-                        reason=f"Agent timed out or failed: {str(e)}",
+                        reason=f"{agent_name} {reason}",
                         confidence=0.0,
                     )
                 ]
@@ -173,12 +179,14 @@ class CourtOrchestrator:
 
         for f_list in (ev_findings, assump_findings, logic_findings, req_findings, theory_findings, risk_findings, alt_findings):
             all_findings.extend(f_list)
-            for f in f_list:
-                memory_manager.add_agent_finding(case_id, f)
 
         # ---------------------------------------------------------------------
         # Phase 3: Adversarial Layer (Prosecution, Defense, Cross-Exam) (Modules 16, 17, 20)
         # ---------------------------------------------------------------------
+        for finding in all_findings:
+            if finding.status == "ERROR":
+                raise IncompleteCourt(finding.reason, all_findings)
+
         events.append(self._emit_event(case_id, "DEBATING", "Commencing Prosecution and Defense adversarial proceedings.", agent="court"))
 
         prosecution_agent = ProsecutionAgent(self.provider)
@@ -186,13 +194,9 @@ class CourtOrchestrator:
 
         _, pros_args, pros_findings = await prosecution_agent.prosecute_case(case, all_findings)
         all_findings.extend(pros_findings)
-        for a in pros_args:
-            memory_manager.add_argument(case_id, a)
 
         _, def_args, def_findings = await defense_agent.defend_case(case, pros_args, all_findings)
         all_findings.extend(def_findings)
-        for a in def_args:
-            memory_manager.add_argument(case_id, a)
 
         # Cross-Examination on primary disputed claims
         cross_engine = CrossExaminationEngine(self.provider, max_rounds=settings.MAX_DEBATE_ROUNDS)
@@ -203,8 +207,6 @@ class CourtOrchestrator:
                 c_turns, c_findings = await cross_engine.cross_examine_claim(case, target_claim, pros_args, def_args)
                 cross_turns.extend(c_turns)
                 all_findings.extend(c_findings)
-                for t in c_turns:
-                    memory_manager.add_cross_examination(case_id, t)
 
         # ---------------------------------------------------------------------
         # Phase 4: Evidence Reconciliation (Module 21)
@@ -228,7 +230,6 @@ class CourtOrchestrator:
             reconciliations=reconciled_items,
         )
         all_findings.extend(judge_findings)
-        memory_manager.record_verdict(case_id, verdict)
 
         # ---------------------------------------------------------------------
         # Phase 6: Sensitivity Analysis & Final Decision Report (Modules 23 & 26)
@@ -257,6 +258,8 @@ class CourtOrchestrator:
             report=final_report,
             graph_data=graph.to_data().model_dump(),
             findings=all_findings,
+            arguments=pros_args + def_args,
+            cross_examinations=cross_turns,
             events=events,
             duration_seconds=duration,
         )

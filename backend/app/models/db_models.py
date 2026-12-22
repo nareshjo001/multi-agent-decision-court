@@ -14,6 +14,9 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Index,
+    UniqueConstraint,
+    text,
     String,
     Text,
 )
@@ -101,3 +104,30 @@ class AuditLogDB(Base):
     actor = Column(String(128), default="system")
     details = Column(Text, default="{}")
     timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class CourtRunDB(Base):
+    """Each attempt freezes its input, including uploads absent from old version rows."""
+    __tablename__ = "court_runs"
+    __table_args__ = (
+        UniqueConstraint("case_id", "request_key"),
+        Index("one_active_run", "case_id", unique=True,
+              sqlite_where=text("status = 'RUNNING'"),
+              postgresql_where=text("status = 'RUNNING'")),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    run_id = Column(String(64), unique=True, nullable=False)
+    case_id = Column(String(64), ForeignKey("cases.case_id"), index=True, nullable=False)
+    owner_id = Column(String(64), nullable=False)
+    version = Column(Integer, nullable=False)
+    request_key = Column(String(128))
+    status = Column(String(16), nullable=False)
+    started_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    finished_at = Column(DateTime)
+    cause = Column(String(256))
+    input_json = Column(Text, nullable=False)
+    config_json = Column(Text, nullable=False)
+    snapshot_version = Column(Integer, nullable=False, default=1)
+    snapshot_json = Column(Text, nullable=False, default="{}")
+    verdict_id = Column(String(64), ForeignKey("verdicts.verdict_id"), unique=True)

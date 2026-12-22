@@ -3,9 +3,13 @@ Multi-Agent Decision Court Configuration
 Implements Module 27 (LLM Provider Abstraction Config) & Module 38 (Security & App Settings).
 """
 
+import os
 from typing import Literal, Optional
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+DEMO_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
 
 
 class Settings(BaseSettings):
@@ -46,4 +50,4 @@ class Settings(BaseSettings):
     )
 
 
-settings = Settings()
+settings = Settings(_env_file=None) if os.getenv("COURT_TESTING") == "1" else Settings()

@@ -8,7 +8,8 @@ import json
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import update
+from app.api.auth import LOCAL_ORG, LOCAL_OWNER, local_cases, require_case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.database import get_db
@@ -71,6 +72,8 @@ async def create_case(req: CreateCaseRequest, db: AsyncSession = Depends(get_db)
     case_dict = decision_case.model_dump(mode="json")
 
     case_db = CaseDB(
+        organization_id=LOCAL_ORG,
+        created_by=LOCAL_OWNER,
         case_id=target_case_id,
         title=decision_case.title,
         problem=decision_case.problem,
@@ -116,7 +119,7 @@ async def create_case(req: CreateCaseRequest, db: AsyncSession = Depends(get_db)
 
 @router.get("", response_model=List[CaseResponse])
 async def list_cases(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(CaseDB).order_by(CaseDB.created_at.desc()))
+    result = await db.execute(local_cases().order_by(CaseDB.created_at.desc()))
     cases = result.scalars().all()
 
     response = []
@@ -141,10 +144,7 @@ async def list_cases(db: AsyncSession = Depends(get_db)):
 
 @router.get("/{case_id}", response_model=CaseResponse)
 async def get_case(case_id: str, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(CaseDB).where(CaseDB.case_id == case_id))
-    c = result.scalar_one_or_none()
-    if not c:
-        raise HTTPException(status_code=404, detail=f"Case {case_id} not found.")
+    c = await require_case(db, case_id)
 
     data = json.loads(c.data_json or "{}")
     d_case = DecisionCase.model_validate(data) if data else DecisionCase(case_id=c.case_id, title=c.title, problem=c.problem, proposed_decision=c.proposed_decision)
@@ -171,10 +171,7 @@ async def upload_document(
     """
     Ingests PDF, DOCX, TXT, or JSON file, chunks it, and appends extracted evidence to case.
     """
-    result = await db.execute(select(CaseDB).where(CaseDB.case_id == case_id))
-    c = result.scalar_one_or_none()
-    if not c:
-        raise HTTPException(status_code=404, detail=f"Case {case_id} not found.")
+    c = await require_case(db, case_id)
 
     content_bytes = await file.read()
     chunks = DocumentParser.parse_file(content_bytes, file.filename or "uploaded_doc")
@@ -185,14 +182,24 @@ async def upload_document(
     new_evidence_items = [chunk.to_evidence() for chunk in chunks]
     d_case.evidence.extend(new_evidence_items)
 
-    c.data_json = json.dumps(d_case.model_dump(mode="json"))
+    d_case.version = c.version + 1
+    snapshot = d_case.model_dump_json()
+    changed = await db.execute(
+        update(CaseDB).where(CaseDB.case_id == case_id, CaseDB.version == c.version,
+                             CaseDB.state != CaseState.ANALYZING.value)
+        .values(data_json=snapshot, version=d_case.version, state=CaseState.DRAFT.value)
+    )
+    if not changed.rowcount:
+        raise HTTPException(409, "Case changed or a trial is active. Refresh before uploading.")
+    db.add(CaseVersionDB(case_id=case_id, version=d_case.version, snapshot_json=snapshot,
+                         change_summary="Document uploaded"))
     
     # Audit log
     audit = AuditLogDB(
         case_id=case_id,
         event_type="DOCUMENT_INGESTED",
         actor="user",
-        details=json.dumps({"filename": file.filename, "chunks_count": len(chunks)}),
+        details=json.dumps({"version": d_case.version, "filename": file.filename, "chunks_count": len(chunks)}),
     )
     db.add(audit)
     await db.commit()

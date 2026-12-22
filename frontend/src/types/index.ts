@@ -2,6 +2,9 @@ export type CaseState =
   | 'DRAFT'
   | 'SUBMITTED'
   | 'ANALYZING'
+  | 'INCOMPLETE'
+  | 'FAILED'
+  | 'CANCELLED'
   | 'INVESTIGATING'
   | 'DEBATING'
   | 'RECONCILING'
@@ -174,6 +177,7 @@ export interface VerdictData {
 }
 
 export interface CourtEvent {
+  run_id?: string;
   event_id: string;
   case_id: string;
   phase: string;

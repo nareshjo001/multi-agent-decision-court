@@ -21,7 +21,7 @@ from app.schemas.enums import (
 
 
 def generate_id(prefix: str = "obj") -> str:
-    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+    return f"{prefix}-{uuid.uuid4().hex}"
 
 
 # Module 6: Evidence & Provenance

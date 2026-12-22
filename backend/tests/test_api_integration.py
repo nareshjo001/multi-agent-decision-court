@@ -30,7 +30,8 @@ async def test_full_api_workflow():
         # 2. Auth profile
         auth_resp = await client.get("/api/auth/me")
         assert auth_resp.status_code == 200
-        assert auth_resp.json()["role"] == "ADMIN"
+        assert auth_resp.json()["role"] == "ANALYST"
+        assert auth_resp.json()["authenticated"] is False
 
         # 3. Create case via raw text NLP decomposition
         create_payload = {

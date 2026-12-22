@@ -31,6 +31,8 @@ export const LiveCourtRoom: React.FC<LiveCourtRoomProps> = ({
   onStartCourt,
   isRunning,
 }) => {
+  const retry = ['FAILED', 'INCOMPLETE', 'CANCELLED'].includes(state);
+  const repeat = ['VERDICT_READY', 'HUMAN_REVIEW', 'CLOSED'].includes(state);
   const phases = [
     { key: 'SUBMITTED', label: 'Submitted' },
     { key: 'ANALYZING', label: 'Case Analyst' },
@@ -44,8 +46,8 @@ export const LiveCourtRoom: React.FC<LiveCourtRoomProps> = ({
   const currentPhaseIndex = phases.findIndex((p) => p.key === state);
 
   const agents = [
-    { name: 'Case Analyst', role: 'Scope & Boundary Framing', icon: FileSearch, state: state !== 'DRAFT' && state !== 'SUBMITTED' ? 'completed' : 'waiting' },
-    { name: 'Claim Decomposer', role: 'Atomic Testable Claims', icon: GitPullRequestDraft, state: state !== 'DRAFT' && state !== 'SUBMITTED' ? 'completed' : 'waiting' },
+    { name: 'Case Analyst', role: 'Scope & Boundary Framing', icon: FileSearch, state: !retry && state !== 'DRAFT' && state !== 'SUBMITTED' ? 'completed' : 'waiting' },
+    { name: 'Claim Decomposer', role: 'Atomic Testable Claims', icon: GitPullRequestDraft, state: !retry && state !== 'DRAFT' && state !== 'SUBMITTED' ? 'completed' : 'waiting' },
     { name: 'Evidence Investigator', role: 'Support & Provenance Scoring', icon: Search, state: ['INVESTIGATING', 'DEBATING', 'RECONCILING', 'JUDGING', 'VERDICT_READY', 'HUMAN_REVIEW', 'CLOSED'].includes(state) ? 'completed' : isRunning ? 'active' : 'waiting' },
     { name: 'Logic Analyst', role: '10-Fallacy Audit & Reasoning Gaps', icon: Cpu, state: ['INVESTIGATING', 'DEBATING', 'RECONCILING', 'JUDGING', 'VERDICT_READY', 'HUMAN_REVIEW', 'CLOSED'].includes(state) ? 'completed' : isRunning ? 'active' : 'waiting' },
     { name: 'Requirement Validator', role: 'Constraint Compliance Matrix', icon: ShieldCheck, state: ['INVESTIGATING', 'DEBATING', 'RECONCILING', 'JUDGING', 'VERDICT_READY', 'HUMAN_REVIEW', 'CLOSED'].includes(state) ? 'completed' : isRunning ? 'active' : 'waiting' },
@@ -76,7 +78,7 @@ export const LiveCourtRoom: React.FC<LiveCourtRoomProps> = ({
           </p>
         </div>
 
-        {state === 'DRAFT' || state === 'SUBMITTED' ? (
+        {isRunning || retry || repeat || state === 'DRAFT' || state === 'SUBMITTED' ? (
           <button
             onClick={onStartCourt}
             disabled={isRunning}
@@ -90,7 +92,7 @@ export const LiveCourtRoom: React.FC<LiveCourtRoomProps> = ({
             ) : (
               <>
                 <Sparkles className="w-5 h-5" />
-                Summon Court & Begin Trial
+                {retry ? 'Retry as new trial' : repeat ? 'Run another trial' : 'Summon Court & Begin Trial'}
               </>
             )}
           </button>
@@ -198,7 +200,8 @@ export const LiveCourtRoom: React.FC<LiveCourtRoomProps> = ({
             {events.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-slate-600 text-center p-4">
                 <Gavel className="w-8 h-8 mb-2 opacity-30" />
-                Court awaiting trial initiation. Click 'Summon Court' above.
+                {retry || repeat ? 'No saved events for this trial.' : isRunning
+                  ? 'Waiting for trial updates.' : 'Click Summon Court to start a trial.'}
               </div>
             ) : (
               events.map((evt) => (

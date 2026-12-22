@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { CaseResponse, VerdictData, CourtEvent, ArgumentItem, CrossExamTurnItem } from '../types';
 import { apiClient } from '../api/client';
@@ -32,91 +32,100 @@ export const CaseWorkspace: React.FC = () => {
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
 
-  useEffect(() => {
-    if (caseId) {
-      loadCase();
-      loadVerdict();
-      loadFindings();
-      setupWebSocket();
+  const [notice, setNotice] = useState('');
+  const revision = useRef(0);
+
+  const clearResult = () => {
+    setVerdict(null);
+    setArgumentsList([]);
+    setCrossExams([]);
+    setEvents([]);
+    setNotice('');
+  };
+
+  const refresh = async () => {
+    if (!caseId) return;
+    const request = ++revision.current;
+    try {
+      const item = await apiClient.getCase(caseId);
+      const ready = ['VERDICT_READY', 'HUMAN_REVIEW', 'CLOSED'].includes(item.state);
+      const [details, result] = await Promise.all([
+        apiClient.getFindings(caseId),
+        ready ? apiClient.getVerdict(caseId) : null,
+      ]);
+      if (request !== revision.current) return;
+      if (result && result.run_id !== details.run_id) throw new Error('Trial changed');
+      setCaseData(item);
+      setVerdict(result?.verdict ?? null);
+      setArgumentsList(details.arguments ?? []);
+      setCrossExams(details.cross_examinations ?? []);
+      if (item.state !== 'ANALYZING') setEvents(details.events ?? []);
+      setIsRunning(item.state === 'ANALYZING');
+      setNotice(details.cause || result?.historical_details || '');
+    } catch {
+      if (request !== revision.current) return;
+      clearResult();
+      setIsRunning(false);
+      setNotice('Could not load the current trial. Refresh to try again.');
+    } finally {
+      if (request === revision.current) setLoading(false);
     }
+  };
+
+  useEffect(() => {
+    if (!caseId) return;
+    clearResult();
+    setCaseData(null);
+    setLoading(true);
+    setIsRunning(false);
+    void refresh();
+    const socket = new WebSocket('ws://localhost:8000/api/cases/' + caseId + '/ws');
+    socket.onmessage = (msg) => {
+      const data: CourtEvent = JSON.parse(msg.data);
+      if (data.phase === 'SUBMITTED') {
+        ++revision.current;
+        clearResult();
+        setIsRunning(true);
+      }
+      setEvents((prev) => [...prev.filter(e => e.run_id === data.run_id), data]);
+      if (['VERDICT_READY', 'INCOMPLETE', 'FAILED', 'CANCELLED'].includes(data.phase)) {
+        void refresh();
+      }
+    };
+    const onFocus = () => { void refresh(); };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      ++revision.current;
+      window.removeEventListener('focus', onFocus);
+      socket.onmessage = null;
+      socket.close();
+    };
   }, [caseId]);
 
-  const loadCase = async () => {
-    if (!caseId) return;
-    try {
-      setLoading(true);
-      const res = await apiClient.getCase(caseId);
-      setCaseData(res);
-    } catch (err) {
-      console.error('Failed to load case', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadVerdict = async () => {
-    if (!caseId) return;
-    try {
-      const res = await apiClient.getVerdict(caseId);
-      setVerdict(res.verdict);
-    } catch {
-      // Verdict might not exist yet
-      setVerdict(null);
-    }
-  };
-
-  const loadFindings = async () => {
-    if (!caseId) return;
-    try {
-      const res = await apiClient.getFindings(caseId);
-      setArgumentsList(res.arguments || []);
-      setCrossExams(res.cross_examinations || []);
-    } catch (err) {
-      console.error('Failed to load findings', err);
-    }
-  };
-
-  const setupWebSocket = () => {
-    if (!caseId) return;
-    try {
-      const socket = new WebSocket(`ws://localhost:8000/api/cases/${caseId}/ws`);
-      socket.onmessage = (msg) => {
-        try {
-          const data: CourtEvent = JSON.parse(msg.data);
-          setEvents((prev) => [...prev, data]);
-          if (data.phase === 'VERDICT_READY') {
-            loadCase();
-            loadVerdict();
-            loadFindings();
-            setIsRunning(false);
-          }
-        } catch (e) {
-          console.error('WS parse error', e);
-        }
-      };
-      socket.onerror = (err) => {
-        console.warn('WebSocket status:', err);
-      };
-    } catch (e) {
-      console.warn('WS connection failed', e);
-    }
-  };
+  useEffect(() => {
+    if (!isRunning) return;
+    const timer = window.setInterval(refresh, 5000);
+    return () => window.clearInterval(timer);
+  }, [isRunning, caseId]);
 
   const handleStartCourt = async () => {
-    if (!caseId) return;
+    if (!caseId || isRunning) return;
+    ++revision.current;
+    clearResult();
+    setIsRunning(true);
     try {
-      setIsRunning(true);
-      const res = await apiClient.startCourt(caseId);
-      setVerdict(res.verdict);
-      loadCase();
-      loadFindings();
+      await apiClient.startCourt(caseId);
       setActiveTab('verdict');
-    } catch (err: any) {
-      alert(`Court execution error: ${err.message}`);
+    } catch {
+      setNotice('Trial could not finish. Checking saved status.');
     } finally {
-      setIsRunning(false);
+      await refresh();
     }
   };
+
+  if (!loading && !caseData) {
+    return <p role="alert" className="p-8 text-amber-300">{notice || 'Case unavailable.'}</p>;
+  }
 
   if (loading || !caseData) {
     return (
@@ -174,6 +183,8 @@ export const CaseWorkspace: React.FC = () => {
         </div>
       </div>
 
+      {notice && <p role="status" className="text-sm text-amber-300">{notice}</p>}
+
       {/* Navigation Tabs */}
       <div className="flex items-center gap-2 border-b border-slate-800 overflow-x-auto pb-px">
         {tabs.map((tab) => {
@@ -204,7 +215,7 @@ export const CaseWorkspace: React.FC = () => {
         {activeTab === 'court' && (
           <LiveCourtRoom
             caseId={caseId!}
-            state={caseData.state}
+            state={isRunning ? 'ANALYZING' : caseData.state}
             events={events}
             onStartCourt={handleStartCourt}
             isRunning={isRunning}
@@ -218,8 +229,8 @@ export const CaseWorkspace: React.FC = () => {
             caseId={caseId!}
             evidence={caseData.data?.evidence || []}
             onEvidenceUploaded={() => {
-              loadCase();
-              loadFindings();
+              clearResult();
+              void refresh();
             }}
           />
         )}
@@ -237,10 +248,8 @@ export const CaseWorkspace: React.FC = () => {
           <VerdictDashboard
             caseId={caseId!}
             verdict={verdict}
-            onReviewSubmitted={() => {
-              loadCase();
-              loadVerdict();
-            }}
+            key={verdict?.verdict_id}
+            onReviewSubmitted={refresh}
           />
         )}
       </div>
