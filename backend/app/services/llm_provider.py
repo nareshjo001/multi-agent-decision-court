@@ -10,7 +10,7 @@ import json
 import logging
 from typing import Any, Dict, List, Optional, Type, TypeVar
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from app.config import settings
 from app.services.structured_output import parse_and_validate_json
@@ -34,16 +34,16 @@ class LLMResponse(BaseModel):
 
 
 class BaseLLMProvider(ABC):
-    def __init__(self, model_name: str, api_key: Optional[str] = None, timeout: float = 60.0):
+    def __init__(self, model_name: str, api_key: Optional[str] = None, timeout: Optional[float] = None):
         self.model_name = model_name
         self.api_key = api_key
-        self.timeout = timeout
+        self.timeout = settings.LLM_TIMEOUT_SECONDS if timeout is None else timeout
 
     @abstractmethod
     async def generate_text(
         self,
         messages: List[LLMMessage],
-        temperature: float = 0.2,
+        temperature: Optional[float] = None,
         max_tokens: Optional[int] = 4096,
         model_override: Optional[str] = None,
     ) -> LLMResponse:
@@ -57,7 +57,7 @@ class MockLLMProvider(BaseLLMProvider):
     async def generate_text(
         self,
         messages: List[LLMMessage],
-        temperature: float = 0.2,
+        temperature: Optional[float] = None,
         max_tokens: Optional[int] = 4096,
         model_override: Optional[str] = None,
     ) -> LLMResponse:
@@ -380,6 +380,16 @@ class MockLLMProvider(BaseLLMProvider):
                 "analysis": "Mock analysis output."
             })
             
+        marker = "\nRequired result IDs (array, ID field, IDs): "
+        for message in reversed(messages):
+            if message.content.startswith("Return only valid JSON.") and marker in message.content:
+                field, key, targets = json.loads(message.content.rsplit(marker, 1)[1])
+                payload = json.loads(mock_content)
+                templates = payload[field]
+                payload[field] = [dict(templates[i % len(templates)], **{key: target})
+                                  for i, target in enumerate(targets)]
+                mock_content = json.dumps(payload)
+                break
         return LLMResponse(
             content=mock_content,
             model=model_override or self.model_name,
@@ -392,14 +402,14 @@ class OpenRouterProvider(BaseLLMProvider):
     """
     OpenRouter API provider supporting hundreds of models with unified interface.
     """
-    def __init__(self, model_name: str, api_key: Optional[str] = None, timeout: float = 60.0):
+    def __init__(self, model_name: str, api_key: Optional[str] = None, timeout: Optional[float] = None):
         super().__init__(model_name, api_key or settings.OPENROUTER_API_KEY, timeout)
         self.base_url = "https://openrouter.ai/api/v1/chat/completions"
 
     async def generate_text(
         self,
         messages: List[LLMMessage],
-        temperature: float = 0.2,
+        temperature: Optional[float] = None,
         max_tokens: Optional[int] = 4096,
         model_override: Optional[str] = None,
     ) -> LLMResponse:
@@ -416,14 +426,14 @@ class OpenRouterProvider(BaseLLMProvider):
         payload = {
             "model": model_override or self.model_name,
             "messages": [m.model_dump() for m in messages],
-            "temperature": temperature,
+            "temperature": settings.TEMPERATURE if temperature is None else temperature,
             "max_tokens": max_tokens,
         }
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(self.base_url, headers=headers, json=payload)
             if response.status_code != 200:
-                raise RuntimeError(f"OpenRouter error {response.status_code}: {response.text}")
+                raise RuntimeError(f"OpenRouter error {response.status_code}")
             
             data = response.json()
             content = data["choices"][0]["message"]["content"]
@@ -441,14 +451,14 @@ class HuggingFaceProvider(BaseLLMProvider):
     """
     Hugging Face Router / Inference API provider.
     """
-    def __init__(self, model_name: str, api_key: Optional[str] = None, timeout: float = 60.0):
+    def __init__(self, model_name: str, api_key: Optional[str] = None, timeout: Optional[float] = None):
         super().__init__(model_name, api_key or settings.HUGGINGFACE_API_KEY, timeout)
         self.base_url = f"https://api-inference.huggingface.co/models/{model_name}"
 
     async def generate_text(
         self,
         messages: List[LLMMessage],
-        temperature: float = 0.2,
+        temperature: Optional[float] = None,
         max_tokens: Optional[int] = 4096,
         model_override: Optional[str] = None,
     ) -> LLMResponse:
@@ -464,7 +474,7 @@ class HuggingFaceProvider(BaseLLMProvider):
         payload = {
             "inputs": prompt_text,
             "parameters": {
-                "temperature": temperature,
+                "temperature": settings.TEMPERATURE if temperature is None else temperature,
                 "max_new_tokens": max_tokens,
                 "return_full_text": False,
             }
@@ -473,7 +483,7 @@ class HuggingFaceProvider(BaseLLMProvider):
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(self.base_url, headers=headers, json=payload)
             if response.status_code != 200:
-                raise RuntimeError(f"Hugging Face error {response.status_code}: {response.text}")
+                raise RuntimeError(f"Hugging Face error {response.status_code}")
             
             data = response.json()
             content = data[0]["generated_text"] if isinstance(data, list) and data else str(data)
@@ -495,7 +505,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         model_name: str,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
-        timeout: float = 60.0,
+        timeout: Optional[float] = None,
     ):
         super().__init__(model_name, api_key or settings.OPENAI_API_KEY or "dummy", timeout)
         self.base_url = (base_url or settings.OPENAI_BASE_URL or "https://api.openai.com/v1").rstrip("/") + "/chat/completions"
@@ -503,7 +513,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
     async def generate_text(
         self,
         messages: List[LLMMessage],
-        temperature: float = 0.2,
+        temperature: Optional[float] = None,
         max_tokens: Optional[int] = 4096,
         model_override: Optional[str] = None,
     ) -> LLMResponse:
@@ -514,14 +524,14 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         payload = {
             "model": model_override or self.model_name,
             "messages": [m.model_dump() for m in messages],
-            "temperature": temperature,
+            "temperature": settings.TEMPERATURE if temperature is None else temperature,
             "max_tokens": max_tokens,
         }
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(self.base_url, headers=headers, json=payload)
             if response.status_code != 200:
-                raise RuntimeError(f"OpenAI compatible endpoint error {response.status_code}: {response.text}")
+                raise RuntimeError(f"OpenAI compatible endpoint error {response.status_code}")
             
             data = response.json()
             content = data["choices"][0]["message"]["content"]
@@ -544,79 +554,103 @@ def get_llm_provider(
     name = (provider_name or settings.LLM_PROVIDER).lower()
     model = model_name or settings.LLM_MODEL
     
+    if name == "mock":
+        return MockLLMProvider(model_name=model)
     if name == "openrouter":
         return OpenRouterProvider(model_name=model)
     elif name == "huggingface":
         return HuggingFaceProvider(model_name=model)
     elif name in ("openai", "custom"):
         return OpenAICompatibleProvider(model_name=model)
-    else:
-        return MockLLMProvider(model_name=model)
+    raise ValueError("Unknown provider. Choose an explicit provider or mock.")
 
 
 async def execute_structured_prompt(
     provider: BaseLLMProvider,
     messages: List[LLMMessage],
     schema: Type[T],
-    temperature: float = 0.2,
-    max_retries: int = 3,
+    temperature: Optional[float] = None,
+    max_retries: Optional[int] = None,
+    max_tokens: int = 8192,
     fallback_model: Optional[str] = None,
+    *,
+    coverage: Optional[tuple[str, str, list[str]]] = None,
 ) -> T:
-    """
-    Executes an LLM call with automated schema validation, repair prompts, retry loops,
-    and fallback model escalation (Module 28).
-    """
-    schema_json_schema = json.dumps(schema.model_json_schema(), indent=2)
-    augmented_messages = list(messages)
-    
-    # Append instructions to guarantee strict JSON output matching schema
-    json_instruction = (
-        f"\n\nCRITICAL: Respond ONLY with valid JSON conforming to the following JSON Schema. "
-        f"Do not include any conversational preamble, commentary, or postscript outside the JSON structure:\n"
-        f"```json\n{schema_json_schema}\n```"
+    """One initial attempt, then bounded retries. Only confirmed same-endpoint fallback is allowed."""
+    from app.services.call_budget import BudgetError, RunBudget, TaskProvider, input_size
+
+    scoped = isinstance(provider, TaskProvider)
+    scope = getattr(provider, "scope", {})
+    budget = provider.budget if scoped else RunBudget([])
+    header = provider.header if scoped else {}
+    demo = scope.get("mode") == "DEMO" or isinstance(provider, MockLLMProvider)
+    retries = settings.LLM_MAX_RETRIES
+    if max_retries is not None:
+        retries = min(retries, max(0, max_retries))
+    output = min(max_tokens, settings.LLM_OUTPUT_TOKENS)
+    if output < 1:
+        raise ValueError("Positive output allowance required.")
+    fallback = scope.get("fallback") if settings.LLM_ALLOW_FALLBACK and not demo else None
+    if fallback and fallback != settings.FALLBACK_LLM_MODEL:
+        raise ValueError("Fallback configuration changed.")
+    if fallback_model and fallback_model != fallback:
+        raise ValueError("Unconfirmed fallback model.")
+    base = provider.prepare(messages) if scoped else list(messages)
+    instruction = (
+        "Return only valid JSON. Keep string values concise. Include every required target exactly once. "
+        "Use this schema:\n" + json.dumps(schema.model_json_schema(), separators=(",", ":"))
     )
-    
-    if augmented_messages:
-        augmented_messages[-1] = LLMMessage(
-            role=augmented_messages[-1].role,
-            content=augmented_messages[-1].content + json_instruction
-        )
-    else:
-        augmented_messages.append(LLMMessage(role="user", content=json_instruction))
-
-    current_messages = list(augmented_messages)
-    last_error: Optional[Exception] = None
-
-    for attempt in range(1, max_retries + 1):
+    if coverage:
+        field, identifier, targets = coverage
+        instruction += "\nRequired result IDs (array, ID field, IDs): " + json.dumps(coverage)
+    base.append(LLMMessage(role="user", content=instruction))
+    feedback = []
+    for attempt in range(retries + 1):
+        override = fallback if attempt and attempt == retries else None
+        current = base + feedback
+        entry = dict(role=header.get("role", schema.__name__), target_ids=header.get("target_ids", []),
+                     hard_ids=list(header.get("hard", {})), evidence_ids=getattr(provider, "evidence_ids", []),
+                     source_ranges=getattr(provider, "ranges", []), scope=header.get("scope"),
+                     model=override or provider.model_name, attempt=attempt + 1,
+                     mode="DEMO" if demo else "LIVE", output_reserve=output,
+                     input_estimate=input_size(current), usage_source="estimate")
+        budget.reserve(entry, demo)
         try:
-            model_to_use = fallback_model if (attempt == max_retries and fallback_model) else None
-            response = await provider.generate_text(
-                messages=current_messages,
-                temperature=temperature,
-                model_override=model_to_use
-            )
-            parsed_object = parse_and_validate_json(response.content, schema)
-            return parsed_object
-        except (ValueError, ValidationError, json.JSONDecodeError) as e:
-            last_error = e
-            logger.warning(f"Structured output attempt {attempt} failed: {e}. Attempting auto-repair...")
-            # Inject repair prompt
-            current_messages.append(LLMMessage(
-                role="assistant",
-                content=response.content if 'response' in locals() else ""
-            ))
-            current_messages.append(LLMMessage(
-                role="user",
-                content=(
-                    f"Your previous response failed validation with error: {str(e)}.\n"
-                    f"Please correct the JSON output and ensure strict adherence to the schema. "
-                    f"Return ONLY valid JSON."
-                )
-            ))
-            await asyncio.sleep(0.5 * attempt)
-        except Exception as e:
-            last_error = e
-            logger.error(f"Provider generation error on attempt {attempt}: {e}")
-            await asyncio.sleep(1.0 * attempt)
-
-    raise ValueError(f"Failed to generate structured output after {max_retries} attempts. Error: {last_error}")
+            response = await asyncio.wait_for(provider.generate_text(
+                messages=current, temperature=settings.TEMPERATURE if temperature is None else temperature,
+                max_tokens=output, model_override=override), timeout=settings.LLM_TIMEOUT_SECONDS)
+            if not demo and response.provider == "mock":
+                raise BudgetError("Live request returned a simulated response. Check provider scope.")
+            usage = {k: v for k, v in (response.usage or {}).items()
+                     if k in ("prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens")
+                     and type(v) is int and v >= 0}
+            if usage and response.provider != "mock":
+                entry.update(usage=usage, usage_source="provider")
+                budget.reconcile(entry, usage)
+            entry["output_estimate"] = len(response.content.encode())
+            if any(c.get("finish_reason") in ("length", "max_tokens")
+                   for c in (response.raw_response or {}).get("choices", [])):
+                raise ValueError("Truncated response")
+            parsed = parse_and_validate_json(response.content, schema)
+            if coverage:
+                actual = [getattr(row, identifier) for row in getattr(parsed, field)]
+                if len(set(actual)) != len(actual) or sorted(actual) != sorted(targets):
+                    raise ValueError("Missing, duplicate or unexpected result IDs")
+            entry["status"] = "complete"
+            return parsed
+        except asyncio.CancelledError:
+            entry["status"] = "cancelled"
+            raise
+        except BudgetError as exc:
+            entry.update(status="blocked", gap=str(exc))
+            raise
+        except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+            entry["status"] = "invalid response"
+            feedback = [LLMMessage(role="user", content=(
+                "The last response was invalid or incomplete. Regenerate all required fields and IDs."
+            ))]
+        except Exception as exc:
+            entry["status"] = "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else "provider error"
+        if attempt < retries:
+            await asyncio.sleep(min(0.1 * 2**attempt, 1.0))
+    raise ValueError(f"Structured output failed after {retries + 1} attempts ({entry['status']}).")

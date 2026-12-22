@@ -7,7 +7,7 @@ Validates atomic claims against available evidence, scoring relevance, reliabili
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
-from app.decision_graph.checks import Check, assess
+from app.decision_graph.checks import Check
 from app.schemas.enums import ClaimSupportStatus
 from app.schemas.entities import DecisionCase, Claim, Evidence, AgentFinding, generate_id
 from app.services.llm_provider import BaseLLMProvider, LLMMessage, execute_structured_prompt
@@ -48,8 +48,7 @@ class EvidenceInvestigatorAgent:
         self, case: DecisionCase, evidence_pool: Optional[List[Evidence]] = None
     ) -> Tuple[List[ClaimInvestigationResult] | list[Check], List[AgentFinding]]:
         if self.review:
-            checks = [assess(case, self.review.run_id, target, evidence)
-                      for target, evidence in self.review.inputs(True)]
+            checks = self.review.assessments(True)
             return checks, []
         all_evidence = evidence_pool if evidence_pool is not None else case.evidence
 
@@ -81,6 +80,7 @@ class EvidenceInvestigatorAgent:
         result: InvestigationBatchOutput = await execute_structured_prompt(
             provider=self.provider,
             messages=messages,
+            coverage=("investigations", "claim_id", [c.claim_id for c in case.claims]),
             schema=InvestigationBatchOutput,
         )
 

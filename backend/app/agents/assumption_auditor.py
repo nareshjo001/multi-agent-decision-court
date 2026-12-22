@@ -67,6 +67,7 @@ class AssumptionAuditorAgent:
             provider=self.provider,
             messages=messages,
             schema=AssumptionAuditBatchOutput,
+            coverage=("audited_assumptions", "assumption_id", [a.assumption_id for a in case.assumptions]),
         )
 
         findings: List[AgentFinding] = []

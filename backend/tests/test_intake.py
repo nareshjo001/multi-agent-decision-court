@@ -220,7 +220,9 @@ async def test_a06_recording_provider(client, monkeypatch, tmp_path):
 
         async def generate_text(self, messages, **kwargs):
             calls.append([m.content for m in messages])
-            return await MockLLMProvider("mock").generate_text(messages=messages, **kwargs)
+            # Record a synthetic live transport. A response labelled mock must now fail closed.
+            reply = await MockLLMProvider("mock").generate_text(messages=messages, **kwargs)
+            return reply.model_copy(update={"provider": "recording-transport"})
 
     fake = Recorder()
     monkeypatch.setattr(settings, "LLM_PROVIDER", "custom")

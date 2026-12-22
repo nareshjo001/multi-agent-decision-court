@@ -8,6 +8,40 @@ export function ReviewTrace({ review }: { review: ReviewState }) {
       <span className="break-all font-mono text-xs text-slate-400">Version {review.version} · {review.run_id}</span>
     </div>
     {review.errors.map((error, i) => <p key={i} className="text-rose-300">{error}</p>)}
+    {review.selection && <details className="rounded-xl border border-slate-700 bg-slate-950 p-4 text-sm">
+      <summary className="cursor-pointer font-medium text-indigo-200">How evidence was selected</summary>
+      <p className="mt-3 text-slate-400">Search rank measures relevance. Only verified passages can support a decision.</p>
+      {Object.values(review.selection).filter(s => s.included).map(s =>
+        <details key={s.target_id} className="mt-3 break-words border-t border-slate-800 pt-3">
+          <summary className="cursor-pointer">
+            {review.checks.find(row => row.target_id === s.target_id)?.label || s.target_id}
+            <span className="ml-2 text-slate-400">{s.included?.length} included · {s.excluded?.length} excluded</span>
+          </summary>
+          <div className="mt-2 space-y-2 text-xs leading-5 text-slate-300">
+            <p>{s.role} · {s.rules}</p>
+            <p>{s.input_estimate} estimated input tokens total · {s.limit} per batch including {s.output_reserve} reserved for output</p>
+            {s.paths?.map(p => <p key={p} className="break-all font-mono">{p}</p>)}
+            {[...s.flags || [], ...s.gaps || []].map((g, i) => <p key={i} className="text-amber-200">{g}</p>)}
+            {s.included?.map((p, i) => <div key={i} className="rounded bg-slate-900 p-2">
+              <p className="text-emerald-200">Batch {p.batch} · {p.path || p.evidence_id}
+                {p.page && ' · page ' + p.page} · lines {p.line_start}–{p.line_end}</p>
+              <p>{p.reason.join(' · ')} · {p.path_taken}</p>
+              <p className="break-all font-mono">{p.source_id} · {p.evidence_id} · {p.revision || p.snapshot}</p>
+            </div>)}
+            {s.excluded?.map((p, i) => <p key={i} className="break-all">Excluded · {p.path || p.evidence_id} · {p.reason}</p>)}
+          </div>
+        </details>)}
+      {!!review.calls?.length && <details className="mt-4 border-t border-slate-800 pt-3">
+        <summary className="cursor-pointer">Model usage · {review.calls.length} attempts</summary>
+        {review.calls.map((c, i) => <div key={i} className="mt-3 break-words text-xs leading-5">
+          <p>{c.role} · {c.mode} · {c.model} · attempt {c.attempt} · {c.status}</p>
+          <p className="text-slate-400">{c.usage ? 'Provider tokens · ' + Object.entries(c.usage).map(([k,v]) => k + ' ' + v).join(' · ')
+            : c.input_estimate + ' estimated input tokens'} · {c.output_reserve} reserved for output</p>
+          <p className="break-all text-slate-400">{[...c.target_ids, ...c.evidence_ids].join(' · ')}</p>
+          {c.gap && <p className="text-amber-200">{c.gap}</p>}
+        </div>)}
+      </details>}
+    </details>}
     {review.checks.map(row => {
       const color = row.conflict || ['UNSATISFIED', 'CONTRADICTED'].includes(row.status)
         ? 'text-rose-300' : row.status === 'UNKNOWN' ? 'text-amber-200' : 'text-emerald-300';

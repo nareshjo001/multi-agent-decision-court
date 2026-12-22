@@ -31,9 +31,16 @@ class Settings(BaseSettings):
     
     # Execution & Cost Settings (Module 46 & 47)
     MAX_DEBATE_ROUNDS: int = 3
-    LLM_TIMEOUT_SECONDS: float = 60.0
-    LLM_MAX_RETRIES: int = 3
-    TEMPERATURE: float = 0.2
+    LLM_TIMEOUT_SECONDS: float = Field(60, gt=0)
+    LLM_MAX_RETRIES: int = Field(3, ge=0, le=10)
+    TEMPERATURE: float = Field(0.2, ge=0, le=2)
+    LLM_ALLOW_FALLBACK: bool = False
+    LLM_CONTEXT_TOKENS: int = Field(32768, gt=0)
+    LLM_OUTPUT_TOKENS: int = Field(4096, gt=0)
+    LLM_RUN_TOKEN_LIMIT: int = Field(250000, gt=0)
+    # Optional monetary ceiling requires configured upper-bound rates for all permitted models.
+    LLM_RUN_COST_LIMIT_USD: float | None = Field(None, gt=0, allow_inf_nan=False)
+    LLM_USD_PER_MILLION_TOKENS: float | None = Field(None, gt=0, allow_inf_nan=False)
     
     # Database & Storage Settings (Module 39)
     DATABASE_URL: str = "sqlite+aiosqlite:///./court.db"

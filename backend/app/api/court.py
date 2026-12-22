@@ -126,7 +126,7 @@ async def start_court_session(
         review = exc.review if isinstance(exc, IncompleteCourt) else None
         if not review and orchestrator and not saving and orchestrator.review:
             partial = orchestrator.review
-            if partial.rows and not partial.graph.get_node("REC-" + run_id):
+            if (partial.rows or partial.calls) and not partial.graph.get_node("REC-" + run_id):
                 partial.errors.append(cause)
                 review = partial
                 findings = [f.model_dump(mode="json") for f in partial.findings]

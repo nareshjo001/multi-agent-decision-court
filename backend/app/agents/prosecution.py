@@ -57,7 +57,7 @@ class ProsecutionAgent:
         if findings_context:
             findings_str = "\nPRIOR AGENT FINDINGS:\n" + "\n".join([
                 f"- [{f.agent}] Target {f.target_id}: {f.reason} (Status: {f.status})"
-                for f in findings_context[:10]
+                for f in findings_context
             ])
 
         user_prompt = (

@@ -30,7 +30,7 @@ class BM25Retriever:
 
     def index_chunks(self, chunks: List[DocumentChunk]) -> None:
         self.chunks.extend(chunks)
-        total_len = 0
+        total_len = sum(self.doc_len)
         
         for chunk in chunks:
             tokens = tokenize(chunk.metadata.get("search_text", chunk.content))
@@ -49,6 +49,12 @@ class BM25Retriever:
         num_docs = len(self.chunks)
         for term, freq in self.doc_freqs.items():
             self.idf[term] = math.log(1 + (num_docs - freq + 0.5) / (freq + 0.5))
+
+    def remove_chunks(self, chunk_ids: set[str]) -> None:
+        # Rebuild the small, version-local index so removed terms leave no stale IDF.
+        keep = [chunk for chunk in self.chunks if chunk.chunk_id not in chunk_ids]
+        self.__init__(self.k1, self.b)
+        self.index_chunks(keep)
 
     def retrieve(self, query: str, top_k: int = 5) -> List[Tuple[DocumentChunk, float]]:
         query_tokens = tokenize(query)

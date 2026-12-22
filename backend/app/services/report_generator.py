@@ -253,6 +253,19 @@ def draft_adr(case, verdict):
     if case.exclusions:
         lines.append("Excluded material cannot substantiate this decision.")
         lines.extend("- " + item for item in case.exclusions)
+    lines.append("## Evidence selection")
+    for target, record in review["selection"].items():
+        if "included" not in record:
+            continue
+        lines.append(f"- {target} · {record['rules']} · {len(record['included'])} included, "
+                     f"{len(record['excluded'])} excluded · {record['input_estimate']} estimated input tokens")
+        lines.extend("  - " + warning for warning in record["flags"])
+        lines.extend(f"  - {item['evidence_id']} · {item['reason']}" for item in record["excluded"])
+    calls = review.get("calls", [])
+    lines.append(f"Model attempts · {len(calls)}. Reserved token estimates include output headroom.")
+    for call in calls:
+        usage = call.get("usage") or f"{call['input_estimate']} estimated input tokens"
+        lines.append(f"- {call['role']} · {call['mode']} · {call['model']} · {call['status']} · {usage}")
     lines.extend(["## Consequences", review["consequences"], "## Unresolved checks",
                   *["- " + gap for gap in (review["unknowns"] or ["No recorded gaps."])],
                   "## Next steps", review["next_check"], review["reversal"]])

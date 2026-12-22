@@ -67,6 +67,7 @@ class TheoryAnalystAgent:
             provider=self.provider,
             messages=messages,
             schema=TheoryBatchOutput,
+            coverage=("evaluations", "theory_id", [t.theory_id for t in case.theories]),
         )
 
         findings = []

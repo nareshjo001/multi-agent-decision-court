@@ -7,7 +7,7 @@ Maps the proposed decision and supporting claims against all functional requirem
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
-from app.decision_graph.checks import Check, assess
+from app.decision_graph.checks import Check
 from app.schemas.enums import RequirementStatus
 from app.schemas.entities import DecisionCase, Requirement, AgentFinding, generate_id
 from app.services.llm_provider import BaseLLMProvider, LLMMessage, execute_structured_prompt
@@ -47,8 +47,7 @@ class RequirementValidatorAgent:
 
     async def validate_requirements(self, case: DecisionCase) -> Tuple[RequirementValidationBatchOutput | list[Check], List[AgentFinding]]:
         if self.review:
-            checks = [assess(case, self.review.run_id, target, evidence)
-                      for target, evidence in self.review.inputs(False)]
+            checks = self.review.assessments(False)
             return checks, []
         reqs = case.requirements + case.constraints
         if not reqs:
@@ -82,6 +81,7 @@ class RequirementValidatorAgent:
         result: RequirementValidationBatchOutput = await execute_structured_prompt(
             provider=self.provider,
             messages=messages,
+            coverage=("evaluations", "req_id", [r.req_id for r in reqs]),
             schema=RequirementValidationBatchOutput,
         )
 

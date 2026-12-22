@@ -219,7 +219,9 @@ class DecisionGraph:
         requirements = [v for _, v, d in g.out_edges(proposal, data=True)
                         if d["relation"] == EdgeType.REQUIRES]
         incoming = [u for u, _, d in g.in_edges(target, data=True)
-                    if d["relation"] == EdgeType.CANDIDATE]
+                    if d["relation"] in (EdgeType.CANDIDATE, EdgeType.SUPPORTS, EdgeType.CONTRADICTS,
+                                         EdgeType.SATISFIES, EdgeType.VIOLATES)
+                    and g.nodes[u]["node_type"] == NodeType.EVIDENCE]
         return {"target_id": target, "evidence_ids": incoming,
                 "requirement_ids": requirements,
                 "hard_ids": [r for r in requirements if g.nodes[r]["properties"]["is_critical"]]}

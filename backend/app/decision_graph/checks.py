@@ -61,7 +61,11 @@ def quantity(match):
         return None
     if key == "operational steps" and unit not in ("", "steps"):
         return None
-    return key, unit, Decimal(match["number"])
+    amount = Decimal(match["number"])
+    if unit == "s":
+        amount *= 1000
+        unit = "ms"
+    return key, unit, amount
 
 
 def location(item: Evidence):
@@ -101,7 +105,7 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                 percentile = metric.split()[0] if metric.startswith("p") else None
                 if (not case.workload or not workload or workload.casefold() != case.workload.casefold()
                         or (meta.get("percentile") or "").lower() != (percentile or "")
-                        or (meta.get("units") or "").lower().replace("requests/sec", "rps") != unit):
+                        or (meta.get("units") or "").lower().replace("requests/sec", "rps") != fact["unit"].lower().replace("requests/sec", "rps")):
                     check.gaps.append(f"{item.evidence_id} lacks a matching workload, units or percentile.")
                     continue
             if (not meta.get("source_id") or not meta.get("snapshot") or not meta.get("path")

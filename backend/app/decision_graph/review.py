@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from app.decision_graph.checks import Check, assess
 from app.decision_graph.graph_engine import DecisionGraph
+from app.decision_graph.context import ContextSelector
 from app.schemas.entities import AgentFinding
 from app.schemas.enums import (
     ClaimSupportStatus, DecisionCorrectnessStatus, DecisionJustificationStatus,
@@ -18,7 +19,8 @@ class GraphReview:
         self.claims = {c.claim_id: c for c in case.claims}
         self.reqs = {r.req_id: r for r in case.requirements + case.constraints}
         # Keep a private validation copy, independent of the agents' working views.
-        self.sources = {e.evidence_id: e.model_copy(deep=True) for e in case.evidence}
+        self.sources = {e.evidence_id: e.model_copy(deep=True) for e in case.evidence
+                        if not case.confirmed or e.evidence_id in case.included_evidence_ids}
         self.proposal = "DEC-" + case.case_id
         self.selection = {key: graph.selection(key) for key in [*self.claims, self.proposal]}
         self.rows = []
@@ -27,11 +29,51 @@ class GraphReview:
             if set(claim.source_evidence_ids) - set(self.selection[claim.claim_id]["evidence_ids"]):
                 self.errors.append(f"Unresolved source for {claim.claim_id}. Confirm the selected excerpts.")
         self.findings = []
+        self.calls = []
+        self.packets = {}
+        if case.confirmed:
+            selector = ContextSelector(case, graph, self.sources)
+            for key, target in {**self.claims, **self.reqs}.items():
+                record, batches = selector.select(target)
+                self.selection[key] = record
+                self.packets[key] = batches
+                self.errors.extend(record["gaps"])
+
+    def selected_evidence(self):
+        if not self.packets:
+            return [] if self.case.confirmed else list(self.sources.values())
+        unique = {}
+        for batches in self.packets.values():
+            for batch in batches:
+                for e in batch:
+                    unique.setdefault((e.evidence_id, e.metadata.get("line_start"), e.content), e)
+        return list(unique.values())
+
+    def assessments(self, claims):
+        # Independently rechecked against the full selected union in merge().
+        results = []
+        for target, pool in self.inputs(claims):
+            key = target.claim_id if claims else target.req_id
+            batches = self.packets.get(key, [pool])
+            if len(batches) == 1:
+                results.append(assess(self.case, self.run_id, target, pool))
+                continue
+            parts = [assess(self.case, self.run_id, target, [e.model_copy(deep=True) for e in batch])
+                     for batch in batches]
+            merged = parts[0].model_copy(deep=True)
+            merged.citations = [c for part in parts for c in part.citations]
+            has_proposal = any(c.option == "Proposal" for c in merged.citations)
+            gaps = dict.fromkeys(g for part in parts for g in part.gaps)
+            missing = [g for g in gaps if g.startswith("Measure proposal ")]
+            merged.gaps = [g for g in gaps if g not in missing] + ([] if has_proposal else missing)
+            results.append(merged)
+        return results
 
     def inputs(self, claims, *, validation=False):
         """Read only the proposal's requirement IDs and the current target's candidate edges."""
         def material(key):
-            pool = [self.sources[i] for i in self.selection[key]["evidence_ids"]]
+            pool = ([e for batch in self.packets[key] for e in batch] if key in self.packets
+                    else [self.sources[i] for i in self.selection[key]["evidence_ids"]])
             return pool if validation else [item.model_copy(deep=True) for item in pool]
 
         if claims:
@@ -42,7 +84,7 @@ class GraphReview:
             ids = set(selected["requirement_ids"]) | set(selected["hard_ids"])
             for key, req in self.reqs.items():
                 if key in ids:
-                    yield req.model_copy(deep=True), material(self.proposal)
+                    yield req.model_copy(deep=True), material(key if key in self.packets else self.proposal)
 
     def merge(self, checks, claims):
         # Recompute from the frozen source rather than trusting an agent's conclusion.
@@ -62,6 +104,10 @@ class GraphReview:
                 received[check.target_id] = check
         for key, target in targets.items():
             check = received.get(key)
+            if key in expected:
+                expected[key].gaps = list(dict.fromkeys(expected[key].gaps))
+            if isinstance(check, Check):
+                check.gaps = list(dict.fromkeys(check.gaps))
             if check is None or check != expected.get(key):
                 self.errors.append(f"Missing or invalid citation or assessment for {key}.")
                 continue
@@ -110,7 +156,7 @@ class GraphReview:
 
     def state(self):
         return {"case_id": self.case.case_id, "version": self.case.version, "run_id": self.run_id,
-                "selection": self.selection, "checks": self.rows, "errors": self.errors}
+                "selection": self.selection, "calls": self.calls, "checks": self.rows, "errors": self.errors}
 
     def decide(self, verdict):
         if self.errors:
@@ -130,8 +176,11 @@ class GraphReview:
         verdict.confidence = verdict.decision_correctness.confidence = verdict.decision_justification.confidence = 0
         verdict.requirements = self.case.requirements + self.case.constraints
         verdict.claims = self.case.claims
+
+    def record_recommendation(self, outcome):
         node = "REC-" + self.run_id
-        self.graph.add_node(node, outcome["label"], NodeType.RECOMMENDATION, outcome)
+        properties = {k: v for k, v in outcome.items() if k not in {"calls", "selection", "checks"}}
+        self.graph.add_node(node, outcome["label"], NodeType.RECOMMENDATION, properties)
         self.graph.add_edge(node, self.proposal, EdgeType.DERIVED_FROM)
         for finding in self.findings:
             self.graph.add_edge(node, finding.task_id, EdgeType.DEPENDS_ON)

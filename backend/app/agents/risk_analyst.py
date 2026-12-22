@@ -6,8 +6,9 @@ avoiding false precision and linking risks to affected claims.
 """
 
 from typing import Any, Dict, List, Optional, Tuple
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+from app.services.structured_output import parse_float_safe
 from app.schemas.enums import RiskCategory
 from app.schemas.entities import DecisionCase, Risk, AgentFinding, generate_id
 from app.services.llm_provider import BaseLLMProvider, LLMMessage, execute_structured_prompt
@@ -23,12 +24,22 @@ class RiskAssessmentItem(BaseModel):
     mitigation_suggested: Optional[str] = None
     affected_claim_ids: List[str] = Field(default_factory=list)
 
+    @field_validator("probability", "impact", "severity_score", mode="before")
+    @classmethod
+    def normalized_score(cls, value):
+        return parse_float_safe(value)
+
 
 class RiskAnalysisOutput(BaseModel):
     overall_risk_level: str = Field(default="MODERATE", description="LOW, MODERATE, HIGH, or CRITICAL")
     max_severity: float = Field(default=0.5, ge=0.0, le=1.0)
     identified_risks: List[RiskAssessmentItem] = Field(default_factory=list)
     executive_risk_summary: str
+
+    @field_validator("max_severity", mode="before")
+    @classmethod
+    def normalized_score(cls, value):
+        return parse_float_safe(value)
 
 
 SYSTEM_PROMPT = """You are the Risk Analyst Agent in the Multi-Agent Decision Court.

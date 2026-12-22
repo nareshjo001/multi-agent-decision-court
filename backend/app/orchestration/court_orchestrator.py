@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.services.call_budget import BudgetError, RunBudget, TaskProvider
 from app.schemas.enums import CaseState, VerdictStatus, ProvenanceType
 from app.schemas.entities import DecisionCase, AgentFinding, generate_id
 from app.schemas.court import (
@@ -107,7 +108,34 @@ class CourtOrchestrator:
         return event
 
     async def execute_court_session(self, case: DecisionCase, run_id: str | None = None) -> CourtExecutionResult:
+        # Build initial Decision Graph
+        graph = DecisionGraph.from_case(case)
+        if case.intake_version and not run_id:
+            run_id = generate_id("RUN")
+        review = GraphReview(case, run_id, graph) if run_id else None
+        self.review = review
+
+        budget = RunBudget(review.calls if review else [])
+        try:
+            if review and review.errors:
+                raise IncompleteCourt(review.errors[0], [], review)
+            return await self._execute(case, graph, review, run_id, budget)
+        except BudgetError as exc:
+            if review:
+                review.errors.append(str(exc))
+            raise IncompleteCourt(str(exc), review.findings if review else [], review) from exc
+
+    async def _execute(self, case, graph, review, run_id, budget):
         start_time = datetime.now(timezone.utc)
+        material = review.selected_evidence() if review else case.evidence
+        proposal = ["DEC-" + case.case_id]
+        claims = [c.claim_id for c in case.claims]
+        requirements = [r.req_id for r in case.requirements + case.constraints]
+        assumptions = [a.assumption_id for a in case.assumptions]
+
+        def task(role, targets, evidence=()):
+            return TaskProvider(self.provider, budget, case, role, targets or proposal, evidence)
+
         events: List[CourtEvent] = []
         all_findings: List[AgentFinding] = []
 
@@ -118,16 +146,9 @@ class CourtOrchestrator:
         # Phase 1: Case Analysis & Scope Framing (Module 9 & 10)
         # ---------------------------------------------------------------------
         events.append(self._emit_event(case_id, "ANALYZING", "Case Analyst examining objective, scope, and claims.", agent="case_analyst"))
-        case_analyst = CaseAnalystAgent(self.provider)
+        case_analyst = CaseAnalystAgent(task("case_analyst", proposal + claims))
         analysis_out, ca_findings = await case_analyst.analyze(case)
         all_findings.extend(ca_findings)
-
-        # Build initial Decision Graph
-        graph = DecisionGraph.from_case(case)
-        if case.intake_version and not run_id:
-            run_id = generate_id("RUN")
-        review = GraphReview(case, run_id, graph) if run_id else None
-        self.review = review
 
         # ---------------------------------------------------------------------
         # Phase 2: Parallel Analytical Agents Execution (Module 33)
@@ -138,18 +159,26 @@ class CourtOrchestrator:
             "Dispatching 7 analytical agents concurrently (Evidence, Logic, Requirements, Assumptions, Theories, Risks, Alternatives).",
         ))
 
-        evidence_agent = EvidenceInvestigatorAgent(self.provider, review)
-        assumption_agent = AssumptionAuditorAgent(self.provider)
-        logic_agent = LogicAnalystAgent(self.provider)
-        requirement_agent = RequirementValidatorAgent(self.provider, review)
-        theory_agent = TheoryAnalystAgent(self.provider)
-        risk_agent = RiskAnalystAgent(self.provider)
-        alternative_agent = AlternativeGeneratorAgent(self.provider)
+        evidence_agent = EvidenceInvestigatorAgent(task("evidence_investigator", claims), review)
+        assumption_agent = AssumptionAuditorAgent(task("assumption_auditor", assumptions))
+        logic_agent = LogicAnalystAgent(task("logic_analyst", claims + assumptions))
+        requirement_agent = RequirementValidatorAgent(task("requirement_validator", requirements), review)
+        theory_agent = TheoryAnalystAgent(task("theory_analyst", [t.theory_id for t in case.theories]))
+        risk_agent = RiskAnalystAgent(task("risk_analyst", claims + [r.risk_id for r in case.risks]))
+        alternative_agent = AlternativeGeneratorAgent(task("alternative_generator", claims + requirements))
 
         # Execute in parallel via asyncio.gather with timeout protection
         async def run_safe(coro, agent_name: str):
             try:
-                return await asyncio.wait_for(coro, timeout=settings.LLM_TIMEOUT_SECONDS)
+                # Per-call timeouts and retries are enforced inside the structured client.
+                if review and agent_name in {"evidence_investigator", "requirement_validator"}:
+                    return await asyncio.wait_for(coro, timeout=settings.LLM_TIMEOUT_SECONDS)
+                return await coro
+            except BudgetError as exc:
+                if not review:
+                    raise
+                review.errors.append(str(exc))
+                return None, []
             except Exception as e:
                 reason = "timed out" if isinstance(e, TimeoutError) else "failed"
                 return None, [
@@ -201,21 +230,23 @@ class CourtOrchestrator:
 
         events.append(self._emit_event(case_id, "DEBATING", "Commencing Prosecution and Defense adversarial proceedings.", agent="court"))
 
-        prosecution_agent = ProsecutionAgent(self.provider)
-        defense_agent = DefenseAgent(self.provider)
+        prosecution_agent = ProsecutionAgent(task("prosecution", claims + assumptions + requirements))
+        defense_agent = DefenseAgent(task("defense", claims + requirements, material))
 
         _, pros_args, pros_findings = await prosecution_agent.prosecute_case(case, all_findings)
         all_findings.extend(pros_findings)
 
-        _, def_args, def_findings = await defense_agent.defend_case(case, pros_args, all_findings)
+        defense_case = case.model_copy(update={"evidence": material})
+        _, def_args, def_findings = await defense_agent.defend_case(defense_case, pros_args, all_findings)
         all_findings.extend(def_findings)
 
         # Cross-Examination on primary disputed claims
-        cross_engine = CrossExaminationEngine(self.provider, max_rounds=settings.MAX_DEBATE_ROUNDS)
         cross_turns: List[CrossExaminationTurn] = []
 
         if case.claims:
-            for target_claim in case.claims[:2]:  # Debate top claims
+            for target_claim in case.claims:
+                cross_engine = CrossExaminationEngine(task("cross_examiner", [target_claim.claim_id]),
+                                                       max_rounds=settings.MAX_DEBATE_ROUNDS)
                 c_turns, c_findings = await cross_engine.cross_examine_claim(case, target_claim, pros_args, def_args)
                 cross_turns.extend(c_turns)
                 all_findings.extend(c_findings)
@@ -224,15 +255,17 @@ class CourtOrchestrator:
         # Phase 4: Evidence Reconciliation (Module 21)
         # ---------------------------------------------------------------------
         events.append(self._emit_event(case_id, "RECONCILING", "Reconciling conflicting evidence and source authority.", agent="reconciliation"))
-        reconciliation_engine = EvidenceReconciliationEngine(self.provider)
-        reconciled_items, rec_findings = await reconciliation_engine.reconcile_conflicts(case, case.evidence)
+        reconciliation_engine = EvidenceReconciliationEngine(task("reconciliation", claims + requirements, material))
+        reconciled_items, rec_findings = await reconciliation_engine.reconcile_conflicts(case, material)
         all_findings.extend(rec_findings)
 
         # ---------------------------------------------------------------------
         # Phase 5: Judicial Adjudication (Modules 24, 25, 53)
         # ---------------------------------------------------------------------
         events.append(self._emit_event(case_id, "JUDGING", "Supreme Judge synthesizing evidence and arguments for verdict.", agent="judge"))
-        judge_agent = JudgeAgent(self.provider)
+        cited = {eid for finding in review.findings for eid in finding.evidence_ids} if review else set()
+        judge_sources = [e for e in material if e.evidence_id in cited]
+        judge_agent = JudgeAgent(task("judge", proposal + claims + requirements, judge_sources))
         verdict, judge_findings = await judge_agent.adjudicate(
             case=case,
             findings=review.findings if review else all_findings,
@@ -259,9 +292,12 @@ class CourtOrchestrator:
         # Phase 6: Sensitivity Analysis & Final Decision Report (Modules 23 & 26)
         # ---------------------------------------------------------------------
         events.append(self._emit_event(case_id, "SENSITIVITY", "Running What-If stress testing scenarios.", agent="sensitivity_engine"))
-        sensitivity_engine = SensitivityEngine(self.provider)
+        sensitivity_engine = SensitivityEngine(task("sensitivity", claims + assumptions))
         sensitivity_output, sens_findings = await sensitivity_engine.run_sensitivity_analysis(case, verdict)
         all_findings.extend(sens_findings)
+        if review:
+            verdict.review["calls"] = review.calls
+            review.record_recommendation(verdict.review)
 
         events.append(self._emit_event(case_id, "VERDICT_READY", f"Verdict delivered: {verdict.verdict.value}.", agent="judge"))
         final_report = ReportGenerator.generate_report(

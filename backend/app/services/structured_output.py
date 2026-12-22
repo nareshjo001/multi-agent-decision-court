@@ -55,6 +55,9 @@ def repair_common_json_issues(json_str: str) -> str:
     """
     s = json_str.strip()
     
+    # Only repair complete containers. Never turn a cut-off response into a partial success.
+    if not s.startswith(("{", "[")) or not s.endswith(("}", "]")):
+        raise ValueError("Incomplete structured response")
     # Try ast.literal_eval if it is a python dict literal (single quotes, True/False)
     try:
         py_obj = ast.literal_eval(s)
@@ -83,31 +86,39 @@ def parse_and_validate_json(raw_text: str, schema: Type[T]) -> T:
     Attempts to extract, repair, parse and validate JSON against a Pydantic schema.
     Raises ValueError or ValidationError if parsing fails.
     """
+    # Only fix syntax inside a complete response. Do not close a cut-off container
+    # or accept a balanced prefix when later fields could have been lost.
     candidate = extract_json_candidate(raw_text)
-    if not candidate:
-        raise ValueError("No JSON object or array found in model response.")
+    stripped = raw_text.strip()
+    if (not candidate or not candidate.startswith(("{", "["))
+            or (stripped.startswith(("{", "[")) and stripped != candidate)):
+        raise ValueError("Missing or incomplete structured response")
+
+    def unique_fields(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate structured response field")
+        return result
 
     try:
-        data = json.loads(candidate)
+        data = json.loads(candidate, object_pairs_hook=unique_fields)
     except json.JSONDecodeError:
-        repaired = repair_common_json_issues(candidate)
         try:
-            data = json.loads(repaired)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"JSON syntax error: {e}. Raw content: {candidate[:200]}...") from e
-
+            repaired = repair_common_json_issues(candidate)
+            data = json.loads(repaired, object_pairs_hook=unique_fields)
+        except ValueError:
+            raise ValueError("Incomplete structured response") from None
     return schema.model_validate(data)
 
 
 def parse_float_safe(val: Any, default: float = 0.5) -> float:
     """
-    Safely converts arbitrary values (strings, words, percentages, out-of-bound numbers)
-    into a valid normalized float between 0.0 and 1.0.
+    Normalize explicit percentages and unit fractions. Reject ambiguous scales.
     """
     if val is None:
         return default
-    if isinstance(val, (int, float)):
-        return max(0.0, min(1.0, float(val)))
+    if isinstance(val, bool):
+        raise ValueError("Ambiguous score. Supply a fraction or explicit percentage.")
     val_str = str(val).strip().lower()
     if val_str in ("very high", "critical"):
         return 0.95
@@ -119,14 +130,14 @@ def parse_float_safe(val: Any, default: float = 0.5) -> float:
         return 0.2
     if val_str in ("very low", "negligible", "minimal"):
         return 0.05
+    if isinstance(val, (int, float)) and 0 <= val <= 1:
+        return float(val)
     try:
-        match = re.search(r"[-+]?\d*\.?\d+", val_str)
+        match = re.fullmatch(r"([+]?(?:\d+(?:\.\d*)?|\.\d+))\s*(%|percent)?", val_str)
         if match:
-            num = float(match.group(0))
-            if 1.0 < num <= 100.0:
-                num = num / 100.0
-            return max(0.0, min(1.0, num))
-    except Exception:
+            number = float(match[1]) / (100 if match[2] else 1)
+            if 0 <= number <= 1:
+                return number
+    except OverflowError:
         pass
-    return default
-
+    raise ValueError("Ambiguous score. Supply a fraction or explicit percentage.")

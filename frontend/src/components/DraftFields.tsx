@@ -54,7 +54,7 @@ export function DraftFields({ form, change, inferred = [] }: {
 export function ProviderBanner({ scope }: {scope: ProviderScope}) {
   return <div className="rounded-xl border border-amber-400/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-200 break-words">
     <strong>{scope.mode === 'DEMO' ? 'DEMO · Simulated output' : 'LIVE · External processing'}</strong>
-    <span className="ml-3">{scope.provider} / {scope.model} · {scope.destination}</span>
+    <span className="ml-3">{scope.provider} / {scope.model}{scope.fallback && ' (permitted fallback ' + scope.fallback + ')'} · {scope.destination}</span>
     <p className="mt-1 text-xs">Only confirmed decision fields and selected excerpts enter the review. Original notes stay local. Check any wording copied into the fields.</p>
   </div>;
 }

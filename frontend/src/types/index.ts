@@ -89,7 +89,7 @@ export interface AlternativeItem {
 }
 
 export type DraftInput = Record<string, string | string[] | null>;
-export type ProviderScope = { mode: 'DEMO' | 'LIVE'; provider: string; model: string; destination: string };
+export type ProviderScope = { mode: 'DEMO' | 'LIVE'; provider: string; model: string; fallback?: string; destination: string };
 
 export interface DecisionCaseData {
   current_system?: string;
@@ -177,7 +177,40 @@ export interface ReconciledItem {
   authority_comparison?: string;
 }
 
+interface SelectedPassage {
+  evidence_id: string;
+  source_id?: string;
+  line_start?: number;
+  line_end?: number;
+  page?: number;
+  path?: string;
+  path_taken?: string;
+  revision?: string;
+  snapshot?: string;
+  batch?: number;
+}
+
 export interface ReviewState {
+  selection?: Record<string, {
+    target_id: string;
+    role?: string;
+    hard_ids: string[];
+    paths?: string[];
+    flags?: string[];
+    gaps?: string[];
+    rules?: string;
+    limit?: number;
+    input_estimate?: number;
+    output_reserve?: number;
+    batches?: { input_estimate: number }[];
+    included?: (SelectedPassage & { reason: string[] })[];
+    excluded?: (SelectedPassage & { reason: string })[];
+  }>;
+  calls?: {
+    role: string; attempt: number; mode: string; model: string; status: string;
+    target_ids: string[]; evidence_ids: string[]; input_estimate: number;
+    output_reserve: number; usage?: Record<string, number>; gap?: string;
+  }[];
   run_id: string;
   version: number;
   errors: string[];
