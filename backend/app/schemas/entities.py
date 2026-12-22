@@ -53,7 +53,7 @@ class Claim(BaseModel):
     statement: str
     category: Optional[str] = None
     status: ClaimSupportStatus = ClaimSupportStatus.UNKNOWN
-    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     supporting_evidence_ids: List[str] = Field(default_factory=list)
     contradicting_evidence_ids: List[str] = Field(default_factory=list)
     is_core_decision_claim: bool = False
@@ -83,7 +83,7 @@ class Requirement(BaseModel):
     is_critical: bool = False
     is_constraint: bool = False
     status: RequirementStatus = RequirementStatus.UNKNOWN
-    satisfaction_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    satisfaction_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     violating_factors: List[str] = Field(default_factory=list)
     supporting_factors: List[str] = Field(default_factory=list)
 
@@ -138,7 +138,7 @@ class DecisionGraphNode(BaseModel):
     label: str
     node_type: NodeType
     properties: Dict[str, Any] = Field(default_factory=dict)
-    confidence: Optional[float] = 1.0
+    confidence: Optional[float] = None
 
 
 class DecisionGraphEdge(BaseModel):

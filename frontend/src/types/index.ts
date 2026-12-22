@@ -14,6 +14,10 @@ export type CaseState =
   | 'CLOSED';
 
 export type VerdictStatus =
+  | 'NOT_JUSTIFIED'
+  | 'SIMPLER_ALTERNATIVE'
+  | 'CONDITIONALLY_JUSTIFIED'
+  | 'JUSTIFIED'
   | 'VALID'
   | 'PARTIALLY_VALID'
   | 'INVALID'
@@ -45,7 +49,7 @@ export interface ClaimItem {
   statement: string;
   category?: string;
   status: string;
-  confidence: number;
+  confidence: number | null;
   supporting_evidence_ids: string[];
   contradicting_evidence_ids: string[];
   is_core_decision_claim: boolean;
@@ -65,7 +69,7 @@ export interface RequirementItem {
   is_critical: boolean;
   is_constraint: boolean;
   status: string;
-  satisfaction_score: number;
+  satisfaction_score: number | null;
 }
 
 export interface RiskItem {
@@ -173,7 +177,33 @@ export interface ReconciledItem {
   authority_comparison?: string;
 }
 
+export interface ReviewState {
+  run_id: string;
+  version: number;
+  errors: string[];
+  checks: {
+    target_id: string;
+    kind: string;
+    label: string;
+    hard: boolean;
+    status: string;
+    conflict: boolean;
+    gaps: string[];
+    citations: {
+      evidence_id: string;
+      source_id: string;
+      relation: string;
+      reason: string;
+      quote: string;
+      location: Record<string, string | number | null>;
+      snapshot: string;
+      revision: string | null;
+    }[];
+  }[];
+}
+
 export interface VerdictData {
+  review?: ReviewState & {label: string; outcome: string; objection: string; consequences: string};
   verdict_id: string;
   case_id: string;
   verdict: VerdictStatus;

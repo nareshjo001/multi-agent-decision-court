@@ -20,6 +20,7 @@ from app.schemas.court import (
     CrossExaminationTurn,
     ReconciledEvidenceItem,
 )
+from app.decision_graph.review import GraphReview
 from app.decision_graph.graph_engine import DecisionGraph
 from app.services.llm_provider import BaseLLMProvider, get_llm_provider
 from app.services.report_generator import ReportGenerator
@@ -68,7 +69,8 @@ class CourtExecutionResult(BaseModel):
 
 
 class IncompleteCourt(Exception):
-    def __init__(self, reason: str, findings: List[AgentFinding]):
+    def __init__(self, reason: str, findings: List[AgentFinding], review=None):
+        self.review = review
         super().__init__(reason)
         self.findings = findings
 
@@ -87,6 +89,7 @@ class CourtOrchestrator:
     ):
         self.provider = provider or get_llm_provider()
         self.event_callback = event_callback
+        self.review = None
 
     def _emit_event(self, case_id: str, phase: str, message: str, agent: Optional[str] = None, data: Optional[Dict[str, Any]] = None) -> CourtEvent:
         event = CourtEvent(
@@ -103,7 +106,7 @@ class CourtOrchestrator:
                 logger.warning(f"Event callback failed: {e}")
         return event
 
-    async def execute_court_session(self, case: DecisionCase) -> CourtExecutionResult:
+    async def execute_court_session(self, case: DecisionCase, run_id: str | None = None) -> CourtExecutionResult:
         start_time = datetime.now(timezone.utc)
         events: List[CourtEvent] = []
         all_findings: List[AgentFinding] = []
@@ -121,6 +124,10 @@ class CourtOrchestrator:
 
         # Build initial Decision Graph
         graph = DecisionGraph.from_case(case)
+        if case.intake_version and not run_id:
+            run_id = generate_id("RUN")
+        review = GraphReview(case, run_id, graph) if run_id else None
+        self.review = review
 
         # ---------------------------------------------------------------------
         # Phase 2: Parallel Analytical Agents Execution (Module 33)
@@ -131,10 +138,10 @@ class CourtOrchestrator:
             "Dispatching 7 analytical agents concurrently (Evidence, Logic, Requirements, Assumptions, Theories, Risks, Alternatives).",
         ))
 
-        evidence_agent = EvidenceInvestigatorAgent(self.provider)
+        evidence_agent = EvidenceInvestigatorAgent(self.provider, review)
         assumption_agent = AssumptionAuditorAgent(self.provider)
         logic_agent = LogicAnalystAgent(self.provider)
-        requirement_agent = RequirementValidatorAgent(self.provider)
+        requirement_agent = RequirementValidatorAgent(self.provider, review)
         theory_agent = TheoryAnalystAgent(self.provider)
         risk_agent = RiskAnalystAgent(self.provider)
         alternative_agent = AlternativeGeneratorAgent(self.provider)
@@ -183,9 +190,14 @@ class CourtOrchestrator:
         # ---------------------------------------------------------------------
         # Phase 3: Adversarial Layer (Prosecution, Defense, Cross-Exam) (Modules 16, 17, 20)
         # ---------------------------------------------------------------------
-        for finding in all_findings:
-            if finding.status == "ERROR":
-                raise IncompleteCourt(finding.reason, all_findings)
+        failures = [f.reason for f in all_findings if f.status == "ERROR"]
+        if review:
+            review.merge(ev_investigations, claims=True)
+            review.merge(req_out, claims=False)
+            all_findings.extend(review.findings)
+            failures.extend(review.errors)
+        if failures:
+            raise IncompleteCourt(failures[0], all_findings, review)
 
         events.append(self._emit_event(case_id, "DEBATING", "Commencing Prosecution and Defense adversarial proceedings.", agent="court"))
 
@@ -223,12 +235,24 @@ class CourtOrchestrator:
         judge_agent = JudgeAgent(self.provider)
         verdict, judge_findings = await judge_agent.adjudicate(
             case=case,
-            findings=all_findings,
+            findings=review.findings if review else all_findings,
             prosecution_arguments=pros_args,
             defense_arguments=def_args,
             cross_examinations=cross_turns,
             reconciliations=reconciled_items,
         )
+        if review:
+            if verdict.case_id != case.case_id:
+                raise IncompleteCourt("Judge returned a different case.", all_findings, review)
+            if review.errors:
+                raise IncompleteCourt(review.errors[0], all_findings, review)
+            review.decide(verdict)
+            judge_findings = [AgentFinding(
+                task_id=generate_id("TASK-JUDGE"), agent="judge", case_id=case_id,
+                target_id="REC-" + run_id, status=verdict.verdict.value,
+                reason=verdict.summary_verdict_rationale, confidence=0,
+                metadata={"run_id": run_id},
+            )]
         all_findings.extend(judge_findings)
 
         # ---------------------------------------------------------------------

@@ -71,6 +71,9 @@ class ReconciliationStatus(str, Enum):
 
 
 class NodeType(str, Enum):
+    CURRENT_SYSTEM = "CURRENT_SYSTEM"
+    FINDING = "FINDING"
+    RECOMMENDATION = "RECOMMENDATION"
     CASE = "CASE"
     PROBLEM = "PROBLEM"
     REQUIREMENT = "REQUIREMENT"
@@ -90,6 +93,8 @@ class NodeType(str, Enum):
 
 
 class EdgeType(str, Enum):
+    CANDIDATE = "CANDIDATE"
+    INFORMS = "INFORMS"
     SUPPORTS = "SUPPORTS"
     CONTRADICTS = "CONTRADICTS"
     DEPENDS_ON = "DEPENDS_ON"
@@ -104,6 +109,10 @@ class EdgeType(str, Enum):
 
 
 class VerdictStatus(str, Enum):
+    NOT_JUSTIFIED = "NOT_JUSTIFIED"
+    SIMPLER_ALTERNATIVE = "SIMPLER_ALTERNATIVE"
+    CONDITIONALLY_JUSTIFIED = "CONDITIONALLY_JUSTIFIED"
+    JUSTIFIED = "JUSTIFIED"
     VALID = "VALID"
     PARTIALLY_VALID = "PARTIALLY_VALID"
     INVALID = "INVALID"

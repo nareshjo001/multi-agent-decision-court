@@ -7,6 +7,7 @@ Validates atomic claims against available evidence, scoring relevance, reliabili
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
+from app.decision_graph.checks import Check, assess
 from app.schemas.enums import ClaimSupportStatus
 from app.schemas.entities import DecisionCase, Claim, Evidence, AgentFinding, generate_id
 from app.services.llm_provider import BaseLLMProvider, LLMMessage, execute_structured_prompt
@@ -39,12 +40,17 @@ Your responsibility is to rigorously audit each claim against available evidence
 
 
 class EvidenceInvestigatorAgent:
-    def __init__(self, provider: BaseLLMProvider):
+    def __init__(self, provider: BaseLLMProvider, review=None):
+        self.review = review
         self.provider = provider
 
     async def investigate_claims(
         self, case: DecisionCase, evidence_pool: Optional[List[Evidence]] = None
-    ) -> Tuple[List[ClaimInvestigationResult], List[AgentFinding]]:
+    ) -> Tuple[List[ClaimInvestigationResult] | list[Check], List[AgentFinding]]:
+        if self.review:
+            checks = [assess(case, self.review.run_id, target, evidence)
+                      for target, evidence in self.review.inputs(True)]
+            return checks, []
         all_evidence = evidence_pool if evidence_pool is not None else case.evidence
 
         if not case.claims:

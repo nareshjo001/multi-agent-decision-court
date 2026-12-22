@@ -15,7 +15,16 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../api/client';
 
+import { ReviewTrace } from './ReviewTrace';
+
+const historical: Record<string, string> = {
+  VALID: 'Valid', PARTIALLY_VALID: 'Partially valid', INVALID: 'Invalid',
+  INSUFFICIENT_EVIDENCE: 'Insufficient evidence', INCONCLUSIVE: 'Inconclusive',
+  HIGH_RISK: 'High risk', REQUIRES_HUMAN_REVIEW: 'Requires human review',
+};
+
 interface VerdictDashboardProps {
+  record?: string;
   caseId: string;
   verdict: VerdictData | null;
   onReviewSubmitted: () => void;
@@ -23,6 +32,7 @@ interface VerdictDashboardProps {
 
 export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
   caseId,
+  record,
   verdict,
   onReviewSubmitted,
 }) => {
@@ -44,12 +54,24 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
     );
   }
 
+  if (!verdict.decision_correctness || !verdict.decision_justification) {
+    return <section className="space-y-3 rounded-xl border border-slate-700 p-6">
+      <h2 className="text-xl font-semibold">Historical verdict · {historical[verdict.verdict] ?? verdict.verdict}</h2>
+      <p>{verdict.summary_verdict_rationale || 'No detailed assessment was saved for this version.'}</p>
+      {record && <pre className="whitespace-pre-wrap">{record}</pre>}
+    </section>;
+  }
+
   const getVerdictStyle = (status: VerdictStatus) => {
     switch (status) {
+      case 'JUSTIFIED':
       case 'VALID':
         return 'bg-emerald-500/20 border-emerald-500 text-emerald-300';
+      case 'CONDITIONALLY_JUSTIFIED':
+      case 'SIMPLER_ALTERNATIVE':
       case 'PARTIALLY_VALID':
         return 'bg-blue-500/20 border-blue-500 text-blue-300';
+      case 'NOT_JUSTIFIED':
       case 'INVALID':
         return 'bg-red-500/20 border-red-500 text-red-300';
       case 'HIGH_RISK':
@@ -89,26 +111,33 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Supreme Verdict Card */}
+      {/* Recommendation and immutable trial record */}
       <div className={`p-8 rounded-2xl border-2 ${getVerdictStyle(verdict.verdict)} shadow-xl`}>
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider mb-2 opacity-80">
               <Gavel className="w-4 h-4" />
-              Final Judicial Verdict
+              {verdict.review ? 'Recommendation · ' + verdict.verdict : 'Historical verdict · original assessment'}
             </div>
-            <h2 className="text-3xl font-extrabold tracking-tight">{verdict.verdict}</h2>
+            <h2 className="text-3xl font-extrabold tracking-tight">{verdict.review?.label ?? historical[verdict.verdict] ?? verdict.verdict}</h2>
             <p className="text-sm mt-2 opacity-90 max-w-3xl leading-relaxed">
               {verdict.summary_verdict_rationale}
             </p>
           </div>
 
-          <div className="text-right shrink-0 bg-black/30 p-4 rounded-xl border border-current/20 font-mono">
+          {!verdict.review && <div className="text-right shrink-0 bg-black/30 p-4 rounded-xl border border-current/20 font-mono">
             <div className="text-[11px] uppercase opacity-70">Judicial Confidence</div>
             <div className="text-2xl font-bold">{(verdict.confidence * 100).toFixed(0)}%</div>
-          </div>
+          </div>}
         </div>
       </div>
+      {verdict.review && <ReviewTrace review={verdict.review}/>}
+      {record && <details className="rounded-xl border border-indigo-400/30 bg-slate-900 p-5">
+        <summary className="cursor-pointer font-semibold text-indigo-200">
+          {verdict.review ? 'Draft Architecture Decision Record' : 'Original saved report'}
+        </summary>
+        <pre className="mt-4 whitespace-pre-wrap break-words font-mono text-sm leading-6 text-slate-300">{record}</pre>
+      </details>}
 
       {/* Two Dimensions: Correctness vs Justification (Module 24/53) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -116,7 +145,7 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-xs font-mono uppercase text-indigo-400">Dimension 1</span>
             <span className="text-xs font-mono text-slate-400">
-              Conf: {(verdict.decision_correctness.confidence * 100).toFixed(0)}%
+              {verdict.review ? 'Feasibility' : 'Conf: ' + (verdict.decision_correctness.confidence * 100).toFixed(0) + '%'}
             </span>
           </div>
           <h3 className="text-lg font-bold text-white">Decision Correctness</h3>
@@ -133,7 +162,7 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-xs font-mono uppercase text-purple-400">Dimension 2</span>
             <span className="text-xs font-mono text-slate-400">
-              Conf: {(verdict.decision_justification.confidence * 100).toFixed(0)}%
+              {verdict.review ? 'Strength of justification' : 'Conf: ' + (verdict.decision_justification.confidence * 100).toFixed(0) + '%'}
             </span>
           </div>
           <h3 className="text-lg font-bold text-white">Decision Justification</h3>
@@ -156,7 +185,7 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
             Critical Decision Drivers
           </h3>
           <ul className="space-y-2">
-            {verdict.critical_decision_drivers.map((driver, idx) => (
+            {(verdict.critical_decision_drivers ?? []).map((driver, idx) => (
               <li key={idx} className="flex items-start gap-2 text-xs text-slate-300">
                 <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 mt-1.5 shrink-0" />
                 {driver}
@@ -172,7 +201,7 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
             Recommended Next Actions
           </h3>
           <ul className="space-y-2">
-            {verdict.recommended_next_actions.map((act, idx) => (
+            {(verdict.recommended_next_actions ?? []).map((act, idx) => (
               <li key={idx} className="flex items-start gap-2 text-xs text-slate-300">
                 <span className="font-mono text-[10px] text-emerald-400 font-bold mt-0.5">
                   0{idx + 1}.

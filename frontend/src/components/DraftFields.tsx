@@ -119,6 +119,12 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
         <pre className="mt-3 whitespace-pre-wrap break-words text-slate-300">{d.raw_text}</pre>
       </details>}
     </div>
+    <details className="rounded-lg border border-indigo-400/30 p-4 text-sm text-slate-300">
+      <summary className="cursor-pointer font-medium text-indigo-200">How the court checks a limit</summary>
+      <p className="mt-3">Use one limit per line. For example, enter <code>Cost &lt;= 10</code> as a hard requirement and add <code>Cost = 11</code> as evidence. This blocks approval.</p>
+      <p className="mt-3">For <code>p95 latency &lt;= 200 ms</code>, add a measurement with the same workload, units and percentile. Link it to the claim below. On separate lines, enter <code>Current | p95 latency = 250 ms</code> and <code>p95 latency = 180 ms</code>.</p>
+      <p className="mt-3">This bounded check covers cost, latency, throughput and operational steps. Label alternative readings with their exact option name followed by a vertical bar. Unmatched text stays unverified.</p>
+    </details>
     <DraftFields form={form} change={updateForm} inferred={d.inferred_fields}/>
     {(!form.target_metric?.trim() || !form.workload?.trim()) &&
       <p className="text-sm text-amber-300">If performance determines this choice, specify the target and workload. You can continue with these unknown.</p>}

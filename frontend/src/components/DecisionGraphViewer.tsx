@@ -10,7 +10,7 @@ export const DecisionGraphViewer: React.FC<DecisionGraphViewerProps> = ({ graph 
   const [selectedType, setSelectedType] = useState<string>('ALL');
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
 
-  const nodeTypes = ['ALL', 'CLAIM', 'EVIDENCE', 'ASSUMPTION', 'REQUIREMENT', 'RISK', 'ALTERNATIVE'];
+  const nodeTypes = ['ALL', ...new Set(graph.nodes.map(n => n.node_type))];
 
   const filteredNodes = selectedType === 'ALL'
     ? graph.nodes
@@ -52,7 +52,7 @@ export const DecisionGraphViewer: React.FC<DecisionGraphViewerProps> = ({ graph 
         </div>
 
         {/* Filter Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+        <div className="flex max-w-full items-center gap-1.5 overflow-x-auto">
           {nodeTypes.map((type) => (
             <button
               key={type}
@@ -86,7 +86,7 @@ export const DecisionGraphViewer: React.FC<DecisionGraphViewerProps> = ({ graph 
                 );
 
                 return (
-                  <div
+                  <button type="button"
                     key={node.id}
                     onClick={() => setSelectedNode(node)}
                     className={`p-4 rounded-xl border cursor-pointer transition-all ${getNodeColor(
@@ -101,8 +101,8 @@ export const DecisionGraphViewer: React.FC<DecisionGraphViewerProps> = ({ graph 
                       <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-black/40 border border-current/20">
                         {node.node_type}
                       </span>
-                      <span className="text-xs font-mono text-slate-400">
-                        ID: {node.id}
+                      <span title={node.id} className="max-w-32 truncate text-xs font-mono text-slate-400">
+                        {node.id}
                       </span>
                     </div>
                     <div className="text-sm font-medium text-slate-200 line-clamp-2">
@@ -111,9 +111,9 @@ export const DecisionGraphViewer: React.FC<DecisionGraphViewerProps> = ({ graph 
 
                     <div className="mt-3 pt-2 border-t border-white/5 flex items-center justify-between text-[11px] font-mono text-slate-400">
                       <span>{relatedEdges.length} connections</span>
-                      <span>{node.confidence == null ? 'Unassessed' : 'Conf: ' + (node.confidence * 100).toFixed(0) + '%'}</span>
+                      <span>{node.properties.status || node.properties.label || (node.confidence == null ? '' : 'Conf: ' + (node.confidence * 100).toFixed(0) + '%')}</span>
                     </div>
-                  </div>
+                  </button>
                 );
               })
             )}
@@ -137,7 +137,7 @@ export const DecisionGraphViewer: React.FC<DecisionGraphViewerProps> = ({ graph 
                   {selectedNode.label}
                 </h4>
                 <p className="text-xs font-mono text-slate-400 mt-1">
-                  Node Identifier: <code className="text-indigo-400">{selectedNode.id}</code>
+                  Node Identifier: <code className="break-all text-indigo-400">{selectedNode.id}</code>
                 </p>
               </div>
 
@@ -152,7 +152,7 @@ export const DecisionGraphViewer: React.FC<DecisionGraphViewerProps> = ({ graph 
                     .map((edge, idx) => (
                       <div
                         key={idx}
-                        className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-mono flex items-center justify-between"
+                        className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-mono flex flex-wrap gap-1 items-center justify-between"
                       >
                         <span className="text-slate-400">
                           {edge.source === selectedNode.id ? 'Outgoing' : 'Incoming'}
@@ -160,9 +160,11 @@ export const DecisionGraphViewer: React.FC<DecisionGraphViewerProps> = ({ graph 
                         <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-400 font-bold">
                           {edge.relation}
                         </span>
-                        <span className="text-slate-300">
+                        <button type="button" className="text-left text-slate-300 underline break-all"
+                          onClick={() => setSelectedNode(graph.nodes.find(n => n.id ===
+                            (edge.source === selectedNode.id ? edge.target : edge.source)) ?? null)}>
                           {edge.source === selectedNode.id ? edge.target : edge.source}
-                        </span>
+                        </button>
                       </div>
                     ))}
                 </div>

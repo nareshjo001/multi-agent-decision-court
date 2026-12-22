@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ProviderBanner, ReviewDraft } from '../components/DraftFields';
-import { ProviderScope, CaseResponse, VerdictData, CourtEvent, ArgumentItem, CrossExamTurnItem } from '../types';
+import { ReviewTrace } from '../components/ReviewTrace';
+import { ReviewState, ProviderScope, CaseResponse, VerdictData, CourtEvent, ArgumentItem, CrossExamTurnItem } from '../types';
 import { apiClient } from '../api/client';
 import { LiveCourtRoom } from '../components/LiveCourtRoom';
 import { DecisionGraphViewer } from '../components/DecisionGraphViewer';
@@ -34,11 +35,15 @@ export const CaseWorkspace: React.FC = () => {
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
 
+  const [record, setRecord] = useState('');
+  const [partial, setPartial] = useState<ReviewState>();
   const [notice, setNotice] = useState('');
   const revision = useRef(0);
 
   const clearResult = () => {
     setVerdict(null);
+    setRecord('');
+    setPartial(undefined);
     setArgumentsList([]);
     setCrossExams([]);
     setEvents([]);
@@ -58,7 +63,9 @@ export const CaseWorkspace: React.FC = () => {
       if (request !== revision.current) return;
       if (result && result.run_id !== details.run_id) throw new Error('Trial changed');
       setScope(health.provider_scope);
-      setCaseData(item);
+      setCaseData({ ...item, graph: result?.graph ?? details.graph ?? item.graph });
+      setRecord(result?.report?.markdown_content ?? '');
+      setPartial(details.review ?? undefined);
       setVerdict(result?.verdict ?? null);
       setArgumentsList(details.arguments ?? []);
       setCrossExams(details.cross_examinations ?? []);
@@ -241,7 +248,10 @@ export const CaseWorkspace: React.FC = () => {
           />
         )}
 
-        {activeTab === 'graph' && <DecisionGraphViewer graph={caseData.graph} />}
+        {activeTab === 'graph' && <div className="space-y-4">
+          {(verdict?.review || partial) && <ReviewTrace review={(verdict?.review || partial)!}/>}
+          <DecisionGraphViewer key={verdict?.verdict_id || caseData.state} graph={caseData.graph} />
+        </div>}
 
         {activeTab === 'evidence' && (
           <EvidenceExplorer
@@ -263,10 +273,15 @@ export const CaseWorkspace: React.FC = () => {
 
         {activeTab === 'whatif' && <WhatIfSandbox caseId={caseId!} />}
 
-        {activeTab === 'verdict' && (
+        {activeTab === 'verdict' && partial && <div className="space-y-4">
+          <h2 className="text-xl text-amber-300">Incomplete review · no sign-off</h2>
+          <ReviewTrace review={partial}/>
+        </div>}
+        {activeTab === 'verdict' && !partial && (
           <VerdictDashboard
             caseId={caseId!}
             verdict={verdict}
+            record={record}
             key={verdict?.verdict_id}
             onReviewSubmitted={refresh}
           />

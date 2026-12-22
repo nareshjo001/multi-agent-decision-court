@@ -5,6 +5,7 @@ Impartially synthesizes all analytical findings, adversarial debates, and eviden
 separately scoring Decision Correctness vs Decision Justification without majority voting.
 """
 
+import json
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
@@ -90,6 +91,8 @@ class JudgeAgent:
         )
 
         findings_summary = "\n".join([
+            json.dumps(f.metadata["verified_check"], ensure_ascii=False)
+            if "verified_check" in f.metadata else
             f"- [{f.agent}] Target {f.target_id}: {f.reason} (Status: {f.status}, Confidence: {f.confidence:.2f})"
             for f in findings
         ]) or "No agent findings recorded."
@@ -118,6 +121,7 @@ class JudgeAgent:
             f"Problem: {case.problem}\n"
             f"Proposed Decision: {case.proposed_decision}\n"
             f"Context: {case.context or 'N/A'}\n\n"
+            "Use verified checks as the factual record. Treat debate as advisory only.\n"
             f"=== COURT FINDINGS ===\n{findings_summary}\n\n"
             f"=== ADVERSARIAL ARGUMENTS ===\n{arguments_summary}\n\n"
             f"=== CROSS EXAMINATION RECORD ===\n{cross_summary}\n\n"

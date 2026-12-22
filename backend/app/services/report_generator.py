@@ -31,6 +31,8 @@ class ReportGenerator:
         reconciliations: Optional[List[ReconciledEvidenceItem]] = None,
         sensitivity: Optional[SensitivityAnalysisOutput] = None,
     ) -> FinalDecisionReport:
+        if verdict.review:
+            return draft_adr(case, verdict)
         cross_turns = cross_examinations or []
         reconciled_items = reconciliations or []
 
@@ -83,7 +85,8 @@ class ReportGenerator:
             lines.append("|---|---|---|---|---|")
             for r in all_reqs:
                 req_type = "Critical Constraint" if r.is_constraint or r.is_critical else "Requirement"
-                lines.append(f"| `{r.req_id}` | {r.description} | {req_type} | `{r.status.value}` | {r.satisfaction_score * 100:.0f}% |")
+                score = "Unassessed" if r.satisfaction_score is None else f"{r.satisfaction_score * 100:.0f}%"
+                lines.append(f"| `{r.req_id}` | {r.description} | {req_type} | `{r.status.value}` | {score} |")
             lines.append("")
         else:
             lines.append("_No explicit constraints were recorded for this case._\n")
@@ -93,7 +96,8 @@ class ReportGenerator:
         if case.claims:
             for c in case.claims:
                 lines.append(f"### Claim `{c.claim_id}`: *\"{c.statement}\"*")
-                lines.append(f"- **Support Status:** `{c.status.value}` (Confidence: {c.confidence * 100:.0f}%)")
+                confidence = "Unassessed" if c.confidence is None else f"{c.confidence * 100:.0f}%"
+                lines.append(f"- **Support Status:** `{c.status.value}` (Confidence: {confidence})")
                 if c.source_evidence_ids:
                     lines.append("- Reviewed sources (unassessed): " + ", ".join(c.source_evidence_ids))
                 if c.supporting_evidence_ids:
@@ -206,3 +210,55 @@ class ReportGenerator:
             verdict=verdict,
             markdown_content=markdown_body,
         )
+
+
+def draft_adr(case, verdict):
+    """Render only the saved, reconciled checks. Do not re-assess during reads."""
+    review = verdict.review
+    scope = case.provider_scope
+    mode = "DEMO - simulated court" if scope.get("mode") == "DEMO" else scope.get("mode", "Local")
+    lines = [
+        f"> **{mode}** | {scope.get('model', '')} | {scope.get('destination', '')}",
+        f"# Draft Architecture Decision Record — {case.title}",
+        f"Case {case.case_id} · Version {case.version} · Run {review['run_id']}",
+        "## Context", case.problem, f"Current system — {case.current_system or 'Unknown'}",
+        f"Workload — {case.workload or 'Unknown'}",
+        f"Target — {case.target_metric or 'Unknown'} {case.units or ''}",
+        f"Proposal — {case.proposed_decision}", case.context or "",
+        "## Recommendation", f"**{review['label']}**", review["reason"],
+        f"Feasibility — {review['feasibility']}. {review['feasibility_reason']}",
+        "Justification — " + review["justification"],
+        "## Requirements and claims",
+    ]
+    for row in review["checks"]:
+        kind = "hard requirement" if row["hard"] else row["kind"]
+        lines.append(f"- {kind} · {row['target_id']} · {row['label']} — {row['status']}")
+        lines.extend(f"  - {r['relation']} · {r['evidence_id']} · {r['reason']}" for r in row["citations"])
+        lines.extend(f"  - {gap}" for gap in row["gaps"])
+    lines.extend(["## Alternatives", *["- " + a for a in (review["alternatives"] or ["None supplied"])],
+                  "## Strongest objection", review["objection"], "## Sources"])
+    used = {r["evidence_id"] for row in review["checks"] for r in row["citations"]}
+    for item in case.evidence:
+        m = item.metadata
+        note = "Cited" if item.evidence_id in used else "Unverified candidate only"
+        lines.append(f"- {note} · {item.evidence_id} · {item.source_reference} · {m.get('source_id')}")
+        lines.append(f"  - Revision {m.get('revision') or 'unspecified'} · Snapshot {m.get('snapshot')}")
+        for row in review["checks"]:
+            for ref in row["citations"]:
+                if ref["evidence_id"] == item.evidence_id:
+                    lines.append(f"    > Line {ref['location']['quote_line']} · {ref['quote']}")
+        lines.extend("  - " + issue for issue in m.get("limitations", []))
+    if not case.evidence:
+        lines.append("No selected sources.")
+    if case.exclusions:
+        lines.append("Excluded material cannot substantiate this decision.")
+        lines.extend("- " + item for item in case.exclusions)
+    lines.extend(["## Consequences", review["consequences"], "## Unresolved checks",
+                  *["- " + gap for gap in (review["unknowns"] or ["No recorded gaps."])],
+                  "## Next steps", review["next_check"], review["reversal"]])
+    return FinalDecisionReport(
+        report_id=generate_id("REP"), case_id=case.case_id, case_title=case.title,
+        executive_summary=review["reason"], case_understanding=case.problem,
+        original_decision=case.proposed_decision, verdict=verdict,
+        markdown_content="\n\n".join(lines),
+    )

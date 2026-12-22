@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { CaseResponse, VerdictData, SensitivityData, DraftInput } from '../types';
+import { CaseResponse, VerdictData, SensitivityData, DraftInput, GraphData } from '../types';
 
 const API_BASE = 'http://localhost:8000/api';
 
@@ -50,7 +50,7 @@ export const apiClient = {
     return res.data;
   },
 
-  async getVerdict(caseId: string): Promise<{ verdict: VerdictData; run_id: string | null; historical_details?: string }> {
+  async getVerdict(caseId: string): Promise<{ verdict: VerdictData; graph?: GraphData; report?: {markdown_content: string}; run_id: string | null; historical_details?: string }> {
     const res = await axios.get(`${API_BASE}/cases/${caseId}/verdict`);
     return res.data;
   },

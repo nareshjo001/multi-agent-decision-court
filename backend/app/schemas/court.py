@@ -78,6 +78,7 @@ class DecisionJustification(BaseModel):
 
 # Module 53 & 25: Final Verdict Schema
 class Verdict(BaseModel):
+    review: Optional[dict] = None
     verdict_id: str = Field(default_factory=lambda: generate_id("VERDICT"))
     case_id: str
     verdict: VerdictStatus = VerdictStatus.INCONCLUSIVE

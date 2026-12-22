@@ -1,0 +1,241 @@
+"""Per-run graph selection, verification and ordered recommendation rules."""
+from decimal import Decimal
+
+from app.decision_graph.checks import Check, assess
+from app.decision_graph.graph_engine import DecisionGraph
+from app.schemas.entities import AgentFinding
+from app.schemas.enums import (
+    ClaimSupportStatus, DecisionCorrectnessStatus, DecisionJustificationStatus,
+    EdgeType, NodeType, RequirementStatus, VerdictStatus,
+)
+
+
+class GraphReview:
+    def __init__(self, case, run_id, graph: DecisionGraph):
+        self.case = case
+        self.run_id = run_id
+        self.graph = graph
+        self.claims = {c.claim_id: c for c in case.claims}
+        self.reqs = {r.req_id: r for r in case.requirements + case.constraints}
+        # Keep a private validation copy, independent of the agents' working views.
+        self.sources = {e.evidence_id: e.model_copy(deep=True) for e in case.evidence}
+        self.proposal = "DEC-" + case.case_id
+        self.selection = {key: graph.selection(key) for key in [*self.claims, self.proposal]}
+        self.rows = []
+        self.errors = []
+        for claim in case.claims:
+            if set(claim.source_evidence_ids) - set(self.selection[claim.claim_id]["evidence_ids"]):
+                self.errors.append(f"Unresolved source for {claim.claim_id}. Confirm the selected excerpts.")
+        self.findings = []
+
+    def inputs(self, claims, *, validation=False):
+        """Read only the proposal's requirement IDs and the current target's candidate edges."""
+        def material(key):
+            pool = [self.sources[i] for i in self.selection[key]["evidence_ids"]]
+            return pool if validation else [item.model_copy(deep=True) for item in pool]
+
+        if claims:
+            for key, target in self.claims.items():
+                yield target.model_copy(deep=True), material(key)
+        else:
+            selected = self.selection[self.proposal]
+            ids = set(selected["requirement_ids"]) | set(selected["hard_ids"])
+            for key, req in self.reqs.items():
+                if key in ids:
+                    yield req.model_copy(deep=True), material(self.proposal)
+
+    def merge(self, checks, claims):
+        # Recompute from the frozen source rather than trusting an agent's conclusion.
+        # The full check includes scope, location, quote, rationale and both polarities.
+        expected = {c.target_id: c for c in (
+            assess(self.case, self.run_id, t, evidence) for t, evidence in self.inputs(claims, validation=True))}
+        targets = self.claims if claims else self.reqs
+        received = {}
+        for check in checks or []:
+            if not isinstance(check, Check) or check.target_id not in expected:
+                self.errors.append("Unrecognized or out-of-scope assessment.")
+                continue
+            if check.target_id in received:
+                self.errors.append("Duplicate assessment for " + check.target_id)
+                received[check.target_id] = None
+            else:
+                received[check.target_id] = check
+        for key, target in targets.items():
+            check = received.get(key)
+            if check is None or check != expected.get(key):
+                self.errors.append(f"Missing or invalid citation or assessment for {key}.")
+                continue
+            positive = [c for c in check.citations if c.relation in ("SUPPORTS", "SATISFIES")]
+            negative = [c for c in check.citations if c.relation in ("CONTRADICTS", "VIOLATES")]
+            conflict = bool(positive and negative)
+            hard = not claims and (target.is_critical or target.is_constraint or target in self.case.constraints)
+            if claims:
+                target.supporting_evidence_ids = [c.evidence_id for c in positive]
+                target.contradicting_evidence_ids = [c.evidence_id for c in negative]
+                target.status = (ClaimSupportStatus.UNKNOWN if conflict or not (positive or negative)
+                                 else ClaimSupportStatus.SUPPORTED if positive else ClaimSupportStatus.CONTRADICTED)
+            else:
+                target.status = (RequirementStatus.UNSATISFIED if negative else
+                                 RequirementStatus.SATISFIED if positive else RequirementStatus.UNKNOWN)
+                target.supporting_factors = [c.reason for c in positive]
+                target.violating_factors = [c.reason for c in negative]
+                if positive or negative:
+                    self.graph.add_edge(self.proposal, key, EdgeType.VIOLATES if negative else EdgeType.SATISFIES)
+            if conflict:
+                check.gaps.append("Conflicting readings. Repeat the measurement under identical conditions.")
+            status = target.status.value
+            label = target.statement if claims else target.description
+            facts = [c.reason for c in negative + positive]
+            reason = " ".join(facts + check.gaps)
+            row = dict(check.model_dump(mode="json"), label=label, status=status, hard=hard,
+                       kind="claim" if claims else "requirement", conflict=conflict, reason=reason)
+            self.rows.append(row)
+            self.graph.record(key, status, reason, conflict=conflict)
+            finding_id = f"F-{self.run_id}-{key}"
+            self.graph.add_node(finding_id, reason, NodeType.FINDING, {"status": status})
+            self.graph.add_edge(finding_id, key, EdgeType.INFORMS)
+            for ref in check.citations:
+                attrs = ref.model_dump(mode="json")
+                relation = EdgeType.DERIVED_FROM if ref.relation == "COMPARISON" else EdgeType(ref.relation)
+                self.graph.add_edge(ref.evidence_id, key, relation, properties=attrs)
+                self.graph.add_edge(finding_id, ref.evidence_id, EdgeType.DERIVED_FROM)
+            self.findings.append(AgentFinding(
+                task_id=finding_id, case_id=self.case.case_id, target_id=key, status=status,
+                reason=f"{label}. {reason}", confidence=0,
+                agent="evidence_investigator" if claims else "requirement_validator",
+                evidence_ids=list(dict.fromkeys(c.evidence_id for c in check.citations)),
+                requires_followup=status not in ("SATISFIED", "SUPPORTED"),
+                metadata={"run_id": self.run_id, "verified_check": row},
+            ))
+
+    def state(self):
+        return {"case_id": self.case.case_id, "version": self.case.version, "run_id": self.run_id,
+                "selection": self.selection, "checks": self.rows, "errors": self.errors}
+
+    def decide(self, verdict):
+        if self.errors:
+            raise ValueError("Incomplete review cannot be signed off")
+        outcome = recommend(self.case, self.rows)
+        verdict.review = {**self.state(), **outcome, "proposed_verdict": verdict.verdict.value}
+        verdict.verdict = VerdictStatus(outcome["outcome"])
+        verdict.summary_verdict_rationale = outcome["reason"]
+        verdict.critical_decision_drivers = [outcome["objection"]]
+        verdict.missing_information = verdict.unresolved_questions = outcome["unknowns"]
+        verdict.recommended_next_actions = [outcome["next_check"], outcome["reversal"]]
+        verdict.decision_correctness.status = DecisionCorrectnessStatus(outcome["feasibility"])
+        verdict.decision_correctness.summary = outcome["feasibility_reason"]
+        verdict.decision_justification.status = DecisionJustificationStatus(outcome["justification"])
+        verdict.decision_justification.summary = outcome["reason"]
+        # Legacy numerical fields are left unscored. The new views use the labelled checks.
+        verdict.confidence = verdict.decision_correctness.confidence = verdict.decision_justification.confidence = 0
+        verdict.requirements = self.case.requirements + self.case.constraints
+        verdict.claims = self.case.claims
+        node = "REC-" + self.run_id
+        self.graph.add_node(node, outcome["label"], NodeType.RECOMMENDATION, outcome)
+        self.graph.add_edge(node, self.proposal, EdgeType.DERIVED_FROM)
+        for finding in self.findings:
+            self.graph.add_edge(node, finding.task_id, EdgeType.DEPENDS_ON)
+
+
+def readings(row, option):
+    return [r for r in row["citations"] if r["option"] == option]
+
+
+def comparable(refs):
+    # Different benchmark environments or sampling windows do not establish an improvement.
+    if not refs or refs[0]["metric"] in {"cost", "monthly cost", "operational steps"}:
+        return True
+    return len({(r["location"]["environment"], r["location"]["time_window"])
+                for r in refs}) == 1
+
+
+def comparison(rows, option):
+    """A simpler option must meet every target and reduce measured operating steps."""
+    fewer = False
+    for row in rows:
+        alt, proposed = readings(row, option), readings(row, "Proposal")
+        if not alt or not proposed or not all(r["meets"] for r in alt):
+            return False
+        if not comparable(alt + proposed):
+            return False
+        if alt[0]["metric"] == "operational steps":
+            fewer = max(Decimal(r["value"]) for r in alt) < min(Decimal(r["value"]) for r in proposed)
+        elif row["hard"] and any(not r["meets"] for r in proposed):
+            return False
+    return fewer
+
+
+def recommend(case, rows):
+    hard_fail = [r for r in rows if r["hard"] and r["status"] == "UNSATISFIED"]
+    missing = [r for r in rows if (r["hard"] or r["kind"] == "claim")
+               and r["status"] not in ("SUPPORTED", "SATISFIED", "UNSATISFIED")]
+    soft = [r for r in rows if not r["hard"] and r["kind"] == "requirement" and r["status"] != "SATISFIED"]
+    unknown = [r["label"] + " — " + r["reason"] for r in rows if r["status"] == "UNKNOWN" or r["conflict"]]
+    unknown.extend(case.known_gaps)
+    if not case.claims:
+        unknown.append("No decisive claim was identified.")
+    target_gap = None
+    if case.target_metric:
+        goal = case.target_metric.strip().casefold()
+        options = {goal, (goal + " " + (case.units or "")).strip().casefold()}
+        if not any(r["label"].strip().casefold() in options and (r["hard"] or r["kind"] == "claim")
+                   for r in rows):
+            target_gap = "Link the stated target to a matching claim or hard requirement: " + case.target_metric
+            unknown.append(target_gap)
+    alternatives = [a.title for a in case.alternatives]
+    simpler = next((name for name in alternatives if name.casefold() not in ("proposal", "current")
+                    and comparison(rows, name)), None)
+    benefit = any(r["kind"] == "claim" and readings(r, "Current")
+                  and comparable(readings(r, "Current") + readings(r, "Proposal"))
+                  and all(not c["meets"] for c in readings(r, "Current")) for r in rows)
+    bounded_effort = any(r["status"] in ("SATISFIED", "SUPPORTED")
+                         and any(c["metric"] in ("cost", "monthly cost", "operational steps")
+                                 for c in readings(r, "Proposal")) for r in rows)
+    feasibility = "LIKELY_INVALID" if hard_fail else "UNCERTAIN" if missing or not case.claims or target_gap else "LIKELY_VALID"
+    feasible_reason = ("A hard limit is breached." if hard_fail else
+                       "A decisive check is unresolved." if feasibility == "UNCERTAIN" else
+                       "The measured proposal meets the checked hard limits and claims.")
+    objection = "The added operational work may not be warranted."
+    reversal = "Reopen if a comparable test misses the target or breaches a hard limit."
+    if hard_fail:
+        status, label, justification = "NOT_JUSTIFIED", "Not justified as submitted", "UNJUSTIFIED"
+        blocker = hard_fail[0]
+        objection = reason = blocker["label"] + " — " + blocker["reason"]
+        action = "Change the design or choose an option that meets " + blocker["label"] + "."
+        reversal = "Reconsider after a comparable retest meets every hard limit."
+    elif missing or not case.claims or case.known_gaps or target_gap:
+        status, label, justification = "INSUFFICIENT_EVIDENCE", "Insufficient evidence", "INSUFFICIENT"
+        reason = (missing[0]["label"] + " — " + missing[0]["reason"]) if missing else unknown[-1]
+        objection = reason
+        action = "Verify " + (missing[0]["label"] if missing else unknown[-1]) + " with a linked, comparable result."
+        reversal = "Reassess after the decisive gaps and conflicting readings are resolved."
+    elif simpler:
+        status, label, justification = "SIMPLER_ALTERNATIVE", "Simpler alternative available", "PARTIAL"
+        objection = reason = simpler + " meets the same targets with fewer measured operational steps."
+        action = "Reproduce the comparison for " + simpler + " on the target workload."
+        reversal = "Favor the proposal if the simpler option misses a required target or introduces a decisive disadvantage."
+    elif not benefit:
+        status, label, justification = "INSUFFICIENT_EVIDENCE", "Insufficient evidence", "INSUFFICIENT"
+        reason = "No comparable baseline shows that the change is needed."
+        unknown.append(reason)
+        action = "Measure the current system against the same claim and workload."
+        reversal = "Reconsider when the current system misses a target that the proposal meets."
+    elif not bounded_effort:
+        status, label, justification = "INSUFFICIENT_EVIDENCE", "Insufficient evidence", "INSUFFICIENT"
+        reason = "The added cost or operational effort has no demonstrated bound."
+        unknown.append(reason)
+        action = "Set and check a cost or operational step limit."
+        reversal = "Reconsider when measured effort is within the agreed limit."
+    elif soft:
+        status, label, justification = "CONDITIONALLY_JUSTIFIED", "Conditionally justified", "PARTIAL"
+        objection = "Non-blocking condition — " + soft[0]["label"]
+        reason = "Core checks pass. " + objection
+        action = "Assign a reviewer to verify " + soft[0]["label"] + " before rollout."
+    else:
+        status, label, justification = "JUSTIFIED", "Justified", "SOUND"
+        reason = "The current system misses a measured goal. The proposal meets all checked targets and hard limits within the measured cost or effort budget."
+        action = "Repeat the comparison under peak load and monitor the hard limits."
+    return dict(outcome=status, label=label, reason=reason, feasibility=feasibility,
+                feasibility_reason=feasible_reason, justification=justification, unknowns=unknown,
+                alternatives=alternatives, objection=objection, next_check=action, reversal=reversal,
+                consequences="Adoption adds responsibility for operating and monitoring the proposed change.")

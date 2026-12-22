@@ -32,7 +32,7 @@ class DecisionGraph:
 
     def __init__(self, case_id: Optional[str] = None):
         self.case_id = case_id or "default"
-        self._graph = nx.DiGraph()
+        self._graph = nx.MultiDiGraph()
 
     def add_node(
         self,
@@ -40,7 +40,7 @@ class DecisionGraph:
         label: str,
         node_type: NodeType,
         properties: Optional[Dict[str, Any]] = None,
-        confidence: float = 1.0,
+        confidence: Optional[float] = None,
     ) -> DecisionGraphNode:
         props = properties or {}
         self._graph.add_node(
@@ -91,7 +91,7 @@ class DecisionGraph:
             label=data.get("label", node_id),
             node_type=data.get("node_type", NodeType.CLAIM),
             properties=data.get("properties", {}),
-            confidence=data.get("confidence", 1.0),
+            confidence=data.get("confidence"),
         )
 
     def get_nodes(self) -> List[DecisionGraphNode]:
@@ -103,7 +103,7 @@ class DecisionGraph:
                     label=data.get("label", node_id),
                     node_type=data.get("node_type", NodeType.CLAIM),
                     properties=data.get("properties", {}),
-                    confidence=data.get("confidence", 1.0),
+                    confidence=data.get("confidence"),
                 )
             )
         return nodes
@@ -146,29 +146,36 @@ class DecisionGraph:
         dg.add_node(prob_id, case.problem, NodeType.PROBLEM)
         dg.add_edge(case.case_id, prob_id, EdgeType.CAUSED_BY)
 
-        # 3. Requirements & Constraints
-        for r in case.requirements:
-            dg.add_node(r.req_id, r.description, NodeType.REQUIREMENT, {"is_critical": r.is_critical, "score": r.satisfaction_score})
-            dg.add_edge(dec_id, r.req_id, EdgeType.SATISFIES if r.satisfaction_score >= 0.5 else EdgeType.VIOLATES)
+        system_id = f"SYS-{case.case_id}"
+        dg.add_node(system_id, case.current_system or "Current system unknown", NodeType.CURRENT_SYSTEM)
+        dg.add_edge(prob_id, system_id, EdgeType.DEPENDS_ON)
 
-        for c in case.constraints:
-            dg.add_node(c.req_id, c.description, NodeType.CONSTRAINT, {"is_critical": True})
-            dg.add_edge(dec_id, c.req_id, EdgeType.SATISFIES if c.satisfaction_score >= 0.5 else EdgeType.VIOLATES)
+        for req in case.requirements + case.constraints:
+            hard = req.is_constraint or req.is_critical or req in case.constraints
+            kind = NodeType.CONSTRAINT if req.is_constraint else NodeType.REQUIREMENT
+            dg.add_node(req.req_id, req.description, kind, {"is_critical": hard, "status": req.status.value})
+            dg.add_edge(dec_id, req.req_id, EdgeType.REQUIRES)
 
-        # 4. Claims
-        for clm in case.claims:
-            dg.add_node(clm.claim_id, clm.statement, NodeType.CLAIM, {"status": clm.status.value, "confidence": clm.confidence})
-            dg.add_edge(clm.claim_id, dec_id, EdgeType.SUPPORTS, weight=clm.confidence)
+        for claim in case.claims:
+            dg.add_node(claim.claim_id, claim.statement, NodeType.CLAIM, {"status": claim.status.value})
+            dg.add_edge(claim.claim_id, dec_id, EdgeType.INFORMS)
 
         # 5. Evidence
         for ev in case.evidence:
+            if case.confirmed and ev.evidence_id not in case.included_evidence_ids:
+                continue
             dg.add_node(
                 ev.evidence_id,
                 ev.content[:80] + ("..." if len(ev.content) > 80 else ""),
                 NodeType.EVIDENCE,
-                {"source_type": ev.source_type.value, "reliability": ev.reliability, "strength": ev.strength},
+                {"source_type": ev.source_type.value, "reference": ev.source_reference,
+                 "snapshot": ev.metadata.get("snapshot"), "revision": ev.metadata.get("revision")},
                 confidence=ev.reliability,
             )
+            dg.add_edge(ev.evidence_id, dec_id, EdgeType.CANDIDATE)
+            for claim in case.claims:
+                if ev.evidence_id in claim.source_evidence_ids:
+                    dg.add_edge(ev.evidence_id, claim.claim_id, EdgeType.CANDIDATE)
             for c_id in ev.claims_supported:
                 if dg.get_node(c_id):
                     dg.add_edge(ev.evidence_id, c_id, EdgeType.SUPPORTS, weight=ev.strength or 0.0)
@@ -184,6 +191,7 @@ class DecisionGraph:
                 NodeType.ASSUMPTION,
                 {"status": a.status.value, "validity_score": a.validity_score, "criticality": a.criticality},
             )
+            dg.add_edge(dec_id, a.assumption_id, EdgeType.DEPENDS_ON)
             for c_id in a.dependent_claim_ids:
                 if dg.get_node(c_id):
                     dg.add_edge(a.assumption_id, c_id, EdgeType.ASSUMES, weight=a.criticality)
@@ -191,6 +199,7 @@ class DecisionGraph:
         # 7. Risks
         for rk in case.risks:
             dg.add_node(rk.risk_id, rk.description, NodeType.RISK, {"category": rk.category.value, "severity": rk.severity_score})
+            dg.add_edge(rk.risk_id, dec_id, EdgeType.INFORMS)
             for c_id in rk.affected_claim_ids:
                 if dg.get_node(c_id):
                     dg.add_edge(rk.risk_id, c_id, EdgeType.REFUTES, weight=rk.severity_score)
@@ -201,6 +210,22 @@ class DecisionGraph:
             dg.add_edge(alt.alt_id, dec_id, EdgeType.ALTERNATIVE_TO)
 
         return dg
+
+    def selection(self, target: str) -> dict:
+        """Follow the target's proposal and keep the proposal's full requirement set."""
+        g = self._graph
+        proposal = next((v for _, v, d in g.out_edges(target, data=True)
+                         if d["relation"] == EdgeType.INFORMS), f"DEC-{self.case_id}")
+        requirements = [v for _, v, d in g.out_edges(proposal, data=True)
+                        if d["relation"] == EdgeType.REQUIRES]
+        incoming = [u for u, _, d in g.in_edges(target, data=True)
+                    if d["relation"] == EdgeType.CANDIDATE]
+        return {"target_id": target, "evidence_ids": incoming,
+                "requirement_ids": requirements,
+                "hard_ids": [r for r in requirements if g.nodes[r]["properties"]["is_critical"]]}
+
+    def record(self, target, status, reason, **extra):
+        self._graph.nodes[target]["properties"].update(status=status, reason=reason, **extra)
 
     def get_subgraph_for_node(self, node_id: str, depth: int = 2) -> "DecisionGraph":
         """

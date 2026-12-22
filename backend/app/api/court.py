@@ -100,11 +100,12 @@ async def start_court_session(
             pending.append(asyncio.create_task(broadcast_event(case_id, event)))
 
     saving = False
+    orchestrator = None
     try:
         decision = DecisionCase.model_validate_json(run.input_json)
         decision, provider = for_review(decision)
         orchestrator = CourtOrchestrator(provider=provider, event_callback=on_event)
-        result = await orchestrator.execute_court_session(decision)
+        result = await orchestrator.execute_court_session(decision, run_id=run_id)
         await asyncio.gather(*pending)
         saving = True
         await runs.complete(db, run, result)
@@ -122,7 +123,16 @@ async def start_court_session(
             cause = "Result save failed." if saving else f"{phase} failed ({type(exc).__name__})."
             state = "FAILED"
         terminal = CourtEvent(case_id=case_id, run_id=run_id, phase=state, message=cause)
+        review = exc.review if isinstance(exc, IncompleteCourt) else None
+        if not review and orchestrator and not saving and orchestrator.review:
+            partial = orchestrator.review
+            if partial.rows and not partial.graph.get_node("REC-" + run_id):
+                partial.errors.append(cause)
+                review = partial
+                findings = [f.model_dump(mode="json") for f in partial.findings]
         await runs.stop(db, failed, state, cause, {
+            "graph_data": review.graph.to_data().model_dump(mode="json") if review else None,
+            "review": review.state() if review else None,
             "events": [e.model_dump(mode="json") for e in [*events, terminal]],
             "findings": findings,
         })
@@ -173,6 +183,8 @@ async def get_findings(case_id: str, db: AsyncSession = Depends(get_db)):
         run = None
     data = json.loads(run.snapshot_json) if run else {}
     return {"case_id": case_id, "run_id": run.run_id if run else None,
+            "graph": data.get("graph_data") if data.get("review") else None,
+            "review": data.get("review"),
             "events": data.get("events", []), "cause": run.cause if run else None,
             "historical_details": None if run else "No saved run details for this version.",
             **{key: data.get(key, []) for key in ("findings", "arguments", "cross_examinations")}}
@@ -184,6 +196,7 @@ async def get_verdict(case_id: str, db: AsyncSession = Depends(get_db)):
     run, data = await runs.current_result(db, case)
     return {"case_id": case_id, "run_id": run.run_id if run else None,
             "verdict_id": run.verdict_id if run else data["verdict_id"],
+            "graph": data.get("graph_data"), "report": data.get("report"),
             "verdict": data["verdict"], "historical_details": data.get("historical_details")}
 
 

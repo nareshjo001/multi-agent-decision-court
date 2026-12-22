@@ -7,6 +7,7 @@ Maps the proposed decision and supporting claims against all functional requirem
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
+from app.decision_graph.checks import Check, assess
 from app.schemas.enums import RequirementStatus
 from app.schemas.entities import DecisionCase, Requirement, AgentFinding, generate_id
 from app.services.llm_provider import BaseLLMProvider, LLMMessage, execute_structured_prompt
@@ -40,10 +41,15 @@ Your responsibility:
 
 
 class RequirementValidatorAgent:
-    def __init__(self, provider: BaseLLMProvider):
+    def __init__(self, provider: BaseLLMProvider, review=None):
+        self.review = review
         self.provider = provider
 
-    async def validate_requirements(self, case: DecisionCase) -> Tuple[RequirementValidationBatchOutput, List[AgentFinding]]:
+    async def validate_requirements(self, case: DecisionCase) -> Tuple[RequirementValidationBatchOutput | list[Check], List[AgentFinding]]:
+        if self.review:
+            checks = [assess(case, self.review.run_id, target, evidence)
+                      for target, evidence in self.review.inputs(False)]
+            return checks, []
         reqs = case.requirements + case.constraints
         if not reqs:
             # Generate default passing evaluation
