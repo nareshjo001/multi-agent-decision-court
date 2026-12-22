@@ -111,7 +111,7 @@ export const DecisionGraphViewer: React.FC<DecisionGraphViewerProps> = ({ graph 
 
                     <div className="mt-3 pt-2 border-t border-white/5 flex items-center justify-between text-[11px] font-mono text-slate-400">
                       <span>{relatedEdges.length} connections</span>
-                      <span>Conf: {(node.confidence * 100).toFixed(0)}%</span>
+                      <span>{node.confidence == null ? 'Unassessed' : 'Conf: ' + (node.confidence * 100).toFixed(0) + '%'}</span>
                     </div>
                   </div>
                 );

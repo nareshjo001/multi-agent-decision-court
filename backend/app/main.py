@@ -6,6 +6,7 @@ Implements Module 40 (API Design), Module 43 (Backend Structure), and Database L
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from app.services.provider_scope import describe
 from app.models.runs import recover_abandoned
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -63,6 +64,7 @@ async def health_check():
         "status": "healthy",
         "app": settings.APP_NAME,
         "version": settings.APP_VERSION,
+        "provider_scope": describe(),
         "llm_provider": settings.LLM_PROVIDER,
         "llm_model": settings.LLM_MODEL,
     }

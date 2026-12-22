@@ -41,6 +41,19 @@ class ReportGenerator:
         lines.append(f"**Case ID:** `{case.case_id}` | **Version:** {case.version} | **Adjudication Date:** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}\n")
         lines.append("---")
 
+        scope = case.provider_scope
+        if scope:
+            label = "DEMO - simulated output" if scope["mode"] == "DEMO" else "LIVE"
+            lines.insert(0, f"> **{label}** | {scope['model']} | {scope['destination']}\n")
+            lines.append(f"Included excerpts: {len(case.evidence)}")
+            if case.exclusions:
+                lines.append("Excluded items cannot substantiate this decision.")
+                lines.extend(f"- {item}" for item in case.exclusions)
+            for item in case.evidence:
+                lines.extend(f"- {item.evidence_id} - {reason}" for reason in item.metadata.get("limitations", []))
+            for gap in case.known_gaps:
+                lines.append(f"- Unanswered: {gap}")
+
         # 1. Executive Summary & Verdict Callout
         lines.append("## 1. Executive Verdict & Judicial Calibration")
         lines.append(f"> ### **VERDICT:** `{verdict.verdict.value}` (Confidence: {verdict.confidence * 100:.1f}%)")
@@ -54,6 +67,10 @@ class ReportGenerator:
         lines.append("## 2. Case Understanding & Proposed Action")
         lines.append(f"- **Problem Statement:** {case.problem}")
         lines.append(f"- **Proposed Decision:** **{case.proposed_decision}**")
+        if case.intake_version:
+            lines.append(f"- Current system: {case.current_system or 'Unknown'}")
+            lines.append(f"- Workload: {case.workload or 'Unknown'}")
+            lines.append(f"- Target: {case.target_metric or 'Unknown'} | Units: {case.units or 'Unknown'}")
         if case.context:
             lines.append(f"- **Context:** {case.context}")
         lines.append("")
@@ -77,6 +94,8 @@ class ReportGenerator:
             for c in case.claims:
                 lines.append(f"### Claim `{c.claim_id}`: *\"{c.statement}\"*")
                 lines.append(f"- **Support Status:** `{c.status.value}` (Confidence: {c.confidence * 100:.0f}%)")
+                if c.source_evidence_ids:
+                    lines.append("- Reviewed sources (unassessed): " + ", ".join(c.source_evidence_ids))
                 if c.supporting_evidence_ids:
                     lines.append(f"- **Supporting Evidence IDs:** `{', '.join(c.supporting_evidence_ids)}`")
                 if c.contradicting_evidence_ids:
@@ -85,7 +104,10 @@ class ReportGenerator:
         if case.evidence:
             lines.append("**Evidence Catalog:**")
             for e in case.evidence:
-                lines.append(f"- `[{e.evidence_id}]` **({e.source_type.value} | Reliability {e.reliability * 100:.0f}%):** {e.content} *(Ref: {e.source_reference or 'N/A'})*")
+                lines.append(f"- {e.evidence_id} ({e.source_reference}). {e.provenance_reason}")
+                if e.metadata.get("snapshot"):
+                    lines.append(f"  - Source {e.metadata.get('source_id')} | Snapshot {e.metadata['snapshot']}")
+                lines.append("    " + e.content.replace("\n", "\n    "))
             lines.append("")
 
         # 5. Assumption Audit & Dependency Mapping

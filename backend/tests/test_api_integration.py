@@ -51,6 +51,13 @@ async def test_full_api_workflow():
         assert upload_resp.status_code == 200
         assert upload_resp.json()["evidence_items_added"] >= 1
 
+        draft = (await client.get(f"/api/cases/{case_id}")).json()
+        confirmed = await client.post(f"/api/cases/{case_id}/confirm", json={
+            "version": draft["version"], "provider_scope": health_resp.json()["provider_scope"],
+            "included_evidence_ids": [e["evidence_id"] for e in draft["data"]["evidence"]],
+        })
+        assert confirmed.status_code == 200
+
         # 5. Start Court session
         court_resp = await client.post(f"/api/cases/{case_id}/court/start")
         assert court_resp.status_code == 200

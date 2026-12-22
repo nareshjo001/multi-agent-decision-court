@@ -51,7 +51,7 @@ class EvidenceInvestigatorAgent:
             return [], []
 
         ev_summary = "\n".join([
-            f"[{e.evidence_id}] (Source: {e.source_type.value}, Ref: {e.source_reference or 'N/A'}, Reliability: {e.reliability}): {e.content}"
+            f"[{e.evidence_id}] (Source: {e.source_type.value}, Ref: {e.source_reference or 'N/A'}, Provenance: {e.provenance_reason}): {e.content}"
             for e in all_evidence
         ]) or "No external evidence provided."
 

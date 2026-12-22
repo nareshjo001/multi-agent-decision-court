@@ -33,7 +33,7 @@ class BM25Retriever:
         total_len = 0
         
         for chunk in chunks:
-            tokens = tokenize(chunk.content)
+            tokens = tokenize(chunk.metadata.get("search_text", chunk.content))
             self.doc_len.append(len(tokens))
             total_len += len(tokens)
             
@@ -80,6 +80,5 @@ class BM25Retriever:
         results = self.retrieve(query, top_k=top_k)
         evidence_list = []
         for chunk, score in results:
-            normalized_score = min(0.95, max(0.5, score / 10.0))
-            evidence_list.append(chunk.to_evidence(reliability=normalized_score))
+            evidence_list.append(chunk.to_evidence())
         return evidence_list

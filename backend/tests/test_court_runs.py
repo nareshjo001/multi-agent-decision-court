@@ -53,7 +53,19 @@ async def create(client):
     assert response.status_code == 201
     case_id = response.json()["case_id"]
     assert len(case_id.split("-")[1]) == 32
-    return "/api/cases/" + case_id
+    path = "/api/cases/" + case_id
+    await confirm_current(client, path)
+    return path
+
+
+async def confirm_current(client, path):
+    draft = (await client.get(path)).json()
+    response = await client.post(path + "/confirm", json={
+        "version": draft["version"],
+        "provider_scope": (await client.get("/api/health")).json()["provider_scope"],
+        "included_evidence_ids": [e["evidence_id"] for e in draft["data"]["evidence"]],
+    })
+    assert response.status_code == 200, response.text
 
 
 async def start(client, path, key=None):
@@ -93,7 +105,7 @@ async def test_concurrent_start_repeat_and_memory_loss(client, monkeypatch):
     assert (await client.post(path + "/court/start", headers={"Idempotency-Key": "same"})).status_code == 409
     b = await start(client, path, "deliberate")
     print("A02", a["run_id"], b["run_id"])
-    assert a["version"] == b["version"] == 1 and a["run_id"] != b["run_id"]
+    assert a["version"] == b["version"] == 2 and a["run_id"] != b["run_id"]
     # Equal finish times must never make a newer result ambiguous.
     async with database.async_session() as db:
         latest, prior = (await db.scalars(runs.runs(a["case_id"]))).all()
@@ -122,13 +134,14 @@ async def test_concurrent_start_repeat_and_memory_loss(client, monkeypatch):
     assert review["run_id"] == b["run_id"] and review["review_id"].startswith("REV-")
     assert (await client.post(path + "/upload", files={"file": ("test.txt", b"More data.")})).status_code == 200
     assert (await client.get(path + "/verdict")).status_code == 404
+    await confirm_current(client, path)
     changed = await start(client, path)
-    assert changed["version"] == 2
+    assert changed["version"] == 4
     async with database.async_session() as db:
         versions = (await db.scalars(select(CaseVersionDB).order_by(CaseVersionDB.version))).all()
-        assert len(versions) == 2
-        assert json.loads(versions[0].snapshot_json) == detail["input"]
-        assert len(json.loads(versions[1].snapshot_json)["evidence"]) > len(detail["input"]["evidence"])
+        assert len(versions) == 4
+        assert json.loads(versions[1].snapshot_json) == detail["input"]
+        assert len(json.loads(versions[3].snapshot_json)["evidence"]) > len(detail["input"]["evidence"])
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,8 @@ from app.api.auth import LOCAL_OWNER, local_cases, require_case
 from app.config import settings
 from app.models import database
 from app.models.db_models import AuditLogDB, CaseDB, CourtRunDB, VerdictDB
-from app.schemas.entities import generate_id
+from app.schemas.entities import DecisionCase, generate_id
+from app.services.provider_scope import require_scope
 
 # Also serialize short claims on SQLite's shared in-memory connection in tests.
 _claim_lock = asyncio.Lock()
@@ -44,6 +45,7 @@ async def claim(db: AsyncSession, case_id: str, key: str | None):
         case = await require_case(db, case_id)
         if case.state == "ANALYZING":
             raise HTTPException(409, "A trial is already active.")
+        require_scope(DecisionCase.model_validate_json(case.data_json))
         run = CourtRunDB(
             case_id=case_id, version=case.version, owner_id=LOCAL_OWNER,
             run_id=generate_id("RUN"), request_key=key, status="RUNNING",

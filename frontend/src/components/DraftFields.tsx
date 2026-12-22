@@ -1,0 +1,157 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { CaseResponse, DecisionCaseData, DraftInput, ProviderScope } from '../types';
+import { apiClient } from '../api/client';
+
+export const inputStyle = 'mt-1.5 block w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:border-indigo-400 focus:outline-none';
+export const actionStyle = 'rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50';
+
+const labels = {
+  title: 'Decision title', current_system: 'Current system', problem: 'Problem or symptom',
+  proposed_decision: 'Proposed change', target_metric: 'Target metric and value', units: 'Units',
+  workload: 'Workload', context: 'Context', hard_requirements: 'Hard requirements',
+  requirements: 'Soft requirements', constraints: 'Constraints', assumptions: 'Assumptions',
+  alternatives: 'Alternatives', known_gaps: 'Known gaps', claims: 'Claims to check',
+};
+type Key = keyof typeof labels;
+const lists = new Set<Key>(['requirements', 'hard_requirements', 'constraints', 'assumptions', 'alternatives', 'known_gaps', 'claims']);
+export type FormState = Partial<Record<Key, string>>;
+export const splitLines = (value = '') => value.split('\n').map(s => s.trim()).filter(Boolean);
+export function toDraft(form: FormState): DraftInput {
+  return Object.fromEntries((Object.keys(labels) as Key[]).map(k =>
+    [k, lists.has(k) ? splitLines(form[k]) : form[k]?.trim() || null]));
+}
+function fromDraft(d: DecisionCaseData): FormState {
+  return {
+    title: d.title, current_system: d.current_system, problem: d.problem, proposed_decision: d.proposed_decision,
+    target_metric: d.target_metric, units: d.units, workload: d.workload, context: d.context,
+    hard_requirements: d.requirements.filter(r => r.is_critical).map(r => r.description).join('\n'),
+    requirements: d.requirements.filter(r => !r.is_critical).map(r => r.description).join('\n'),
+    constraints: d.constraints.map(c => c.description).join('\n'),
+    assumptions: d.assumptions.map(a => a.statement).join('\n'),
+    alternatives: d.alternatives.map(a => a.title).join('\n'),
+    known_gaps: d.known_gaps?.join('\n'), claims: d.claims.map(c => c.statement).join('\n'),
+  };
+}
+
+export function DraftFields({ form, change, inferred = [] }: {
+  form: FormState; change: (data: FormState) => void; inferred?: string[];
+}) {
+  return <div className="grid gap-4 sm:grid-cols-2">
+    {(Object.keys(labels) as Key[]).map(key => {
+      const required = key === 'problem' || key === 'proposed_decision';
+      return <label key={key} className={'text-sm text-slate-300 ' + (key === 'claims' ? 'sm:col-span-2' : '')}>
+        {labels[key]}{required && ' *'}
+        {inferred.includes(key) && <span className="ml-2 text-amber-300">Suggested · verify</span>}
+        <textarea className={inputStyle} value={form[key] ?? ''} required={required}
+          rows={lists.has(key) ? 3 : 2}
+          placeholder={lists.has(key) ? 'One per line' : required ? 'Required' : 'Unknown if empty'}
+          onChange={event => change({ ...form, [key]: event.target.value })} />
+      </label>;
+    })}
+  </div>;
+}
+
+export function ProviderBanner({ scope }: {scope: ProviderScope}) {
+  return <div className="rounded-xl border border-amber-400/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-200 break-words">
+    <strong>{scope.mode === 'DEMO' ? 'DEMO · Simulated output' : 'LIVE · External processing'}</strong>
+    <span className="ml-3">{scope.provider} / {scope.model} · {scope.destination}</span>
+    <p className="mt-1 text-xs">Only confirmed decision fields and selected excerpts enter the review. Original notes stay local. Check any wording copied into the fields.</p>
+  </div>;
+}
+
+export function ReviewDraft({ item, scope, onConfirmed }: {
+  item: CaseResponse; scope: ProviderScope; onConfirmed: () => void;
+}) {
+  const d = item.data;
+  const [form, setForm] = useState(() => fromDraft(d));
+  const [included, setIncluded] = useState<string[]>(() => d.confirmed &&
+    (Object.keys(scope) as (keyof ProviderScope)[]).every(k => d.provider_scope?.[k] === scope[k]) ? d.included_evidence_ids :
+    scope.mode === 'DEMO' ? d.evidence.filter(e => e.metadata?.origin === 'narrative').map(e => e.evidence_id) : []);
+  const [links, setLinks] = useState<string[][]>(() => d.claims.map(c => c.source_evidence_ids ?? []));
+  function updateForm(next: FormState) {
+    const previous = splitLines(form.claims);
+    const after = splitLines(next.claims);
+    if (previous.length !== after.length) {
+      setLinks(after.map(text => links[previous.indexOf(text)] ?? []));
+    }
+    setForm(next);
+    setConsent(false);
+  }
+  const [consent, setConsent] = useState(false);
+  const version = useRef(item.version);
+  useEffect(() => {
+    if (version.current === item.version) return;
+    version.current = item.version;
+    setConsent(false);
+    if (d.confirmed) {
+      setForm(fromDraft(d));
+      setLinks(d.claims.map(c => c.source_evidence_ids ?? []));
+      setIncluded(d.included_evidence_ids);
+    }
+    // New excerpts added while editing stay excluded until explicitly selected.
+  }, [item.version, d]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const claims = splitLines(form.claims);
+  const selected = d.evidence.filter(e => included.includes(e.evidence_id));
+
+  async function confirm(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await apiClient.confirm(item.case_id, {
+        version: item.version, edits: toDraft(form), included_evidence_ids: included,
+        provider_scope: scope, allow_live: consent,
+        claim_sources: claims.map((_, i) => (links[i] ?? []).filter(id => included.includes(id))),
+      });
+      onConfirmed();
+    } catch (err: any) {
+      setError(err.response?.data?.detail || 'Could not confirm this version.');
+    } finally { setBusy(false); }
+  }
+  return <form className="space-y-6 rounded-2xl border border-slate-800 bg-slate-900 p-6" onSubmit={confirm}>
+    <ProviderBanner scope={scope}/>
+    <div>
+      <h2 className="text-xl font-bold">Review the decision · Version {item.version}</h2>
+      <p className="mt-2 text-sm text-slate-400">Add sources in Evidence. Check each new excerpt to include it. Check supplied fields and suggestions, then confirm a new version. Empty optional fields stay unknown.</p>
+      {d.raw_text && <details className="mt-3 text-sm text-indigo-300">
+        <summary className="cursor-pointer">Original narrative · local only</summary>
+        <pre className="mt-3 whitespace-pre-wrap break-words text-slate-300">{d.raw_text}</pre>
+      </details>}
+    </div>
+    <DraftFields form={form} change={updateForm} inferred={d.inferred_fields}/>
+    {(!form.target_metric?.trim() || !form.workload?.trim()) &&
+      <p className="text-sm text-amber-300">If performance determines this choice, specify the target and workload. You can continue with these unknown.</p>}
+    <h3 className="font-semibold">Include in this review · {selected.length} of {d.evidence.length} excerpts</h3>
+    {d.evidence.map(e => <details key={e.evidence_id} open={!included.includes(e.evidence_id)} className="rounded-lg border border-slate-700 p-3">
+      <summary className="cursor-pointer break-words text-sm">{included.includes(e.evidence_id) ? 'Included' : 'Excluded'} · {e.source_reference}</summary>
+      <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={included.includes(e.evidence_id)}
+        onChange={ev => {
+          setConsent(false);
+          setIncluded(ev.target.checked ? [...included, e.evidence_id] : included.filter(id => id !== e.evidence_id));
+        }}/>Include this excerpt</label>
+      <p className="my-2 text-xs text-slate-400">{e.provenance_reason}</p>
+      {e.metadata?.limitations?.map((note: string) => <p key={note} className="text-xs text-amber-300">{note}</p>)}
+      <pre className="mt-3 max-h-52 overflow-auto whitespace-pre-wrap text-xs">{e.content}</pre>
+    </details>)}
+    {!selected.length && <p className="text-sm text-amber-300">Without a selected source, the result will be insufficient evidence.</p>}
+    {claims.map((text, i) => <div key={i} className="space-y-2 rounded-lg bg-slate-950 p-4 text-sm">
+      <div className="text-xs uppercase text-indigo-300">{d.claims[i]?.origin || 'supplied'} {d.claims[i]?.source_line && ' · narrative line ' + d.claims[i].source_line}</div>
+      <p>{text}</p>
+      {d.claims[i]?.original_statement && d.claims[i].original_statement !== text &&
+        <p className="text-xs text-slate-400">Original wording · {d.claims[i].original_statement}</p>}
+      {!!selected.length && <label className="block text-slate-400">Source excerpts for this claim · select any that apply
+        <select className={inputStyle} multiple value={links[i] ?? []} onChange={event => {
+          const next = [...links];
+          next[i] = Array.from(event.target.selectedOptions, o => o.value);
+          setConsent(false);
+          setLinks(next);
+        }}>{selected.map(e => <option key={e.evidence_id} value={e.evidence_id}>{e.source_reference} · {e.content.slice(0, 80)}</option>)}</select>
+      </label>}
+    </div>)}
+    {scope.mode === 'LIVE' && <label className="flex items-center gap-2 text-sm"><input type="checkbox" required checked={consent}
+      onChange={ev => setConsent(ev.target.checked)}/>Allow this provider to process these fields and selected excerpts for this version, including retries and What-If.</label>}
+    {error && <p role="alert" className="text-rose-300">{String(error)}</p>}
+    <button disabled={busy} className={actionStyle}>{busy ? 'Saving…' : 'Confirm and open court'}</button>
+  </form>;
+}

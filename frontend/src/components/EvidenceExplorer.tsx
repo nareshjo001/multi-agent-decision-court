@@ -1,136 +1,90 @@
 import React, { useState } from 'react';
 import { EvidenceItem } from '../types';
-import { FileText, Upload, ShieldCheck, Tag, Calendar, User, CheckCircle, AlertTriangle } from 'lucide-react';
 import { apiClient } from '../api/client';
+import { actionStyle, inputStyle } from './DraftFields';
 
-interface EvidenceExplorerProps {
-  caseId: string;
-  evidence: EvidenceItem[];
-  onEvidenceUploaded: () => void;
+export function Excerpt({ item }: {item: EvidenceItem}) {
+  const m = item.metadata;
+  return <details className="rounded-xl border border-slate-700 bg-slate-950 p-4 text-sm">
+    <summary className="cursor-pointer break-words font-medium text-indigo-300">{item.source_reference}</summary>
+    <p className="mt-3 text-slate-400">{item.provenance_reason}</p>
+    <dl className="my-3 grid gap-2 text-xs text-slate-300 sm:grid-cols-2">
+      {Object.entries({ excerpt: item.evidence_id, source: m?.source_id, origin: m?.origin, revision: m?.revision,
+        snapshot: m?.snapshot, observed: m?.observed_at || 'Unknown', uploaded: item.timestamp,
+        workload: m?.workload, environment: m?.environment, window: m?.time_window, units: m?.units,
+        percentile: m?.percentile }).map(([key, value]) => value && <div key={key}>
+          <dt className="uppercase text-slate-500">{key}</dt><dd className="break-all">{value}</dd>
+        </div>)}
+    </dl>
+    {m?.limitations?.map((note: string) => <p key={note} className="text-xs text-amber-300">{note}</p>)}
+    <pre className="mt-3 max-h-64 overflow-auto whitespace-pre text-xs">{item.content}</pre>
+  </details>;
 }
 
-export const EvidenceExplorer: React.FC<EvidenceExplorerProps> = ({
-  caseId,
-  evidence,
-  onEvidenceUploaded,
-}) => {
-  const [uploading, setUploading] = useState(false);
-  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+type Preview = {version: number; snapshot: string; excerpts: EvidenceItem[]};
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+export function EvidenceExplorer({caseId, evidence, onEvidenceUploaded}: {
+  caseId: string; evidence: EvidenceItem[]; onEvidenceUploaded: () => void;
+}) {
+  const [origin, setOrigin] = useState('file');
+  const [file, setFile] = useState<File>();
+  const [text, setText] = useState('');
+  const [info, setInfo] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState<Preview>();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const field = (key: string, title: string) => <label key={key} className="text-sm text-slate-300">{title}
+    <input className={inputStyle} value={info[key] || ''} onChange={e => setInfo({...info, [key]: e.target.value})}/>
+  </label>;
+  async function send(ev: React.FormEvent) {
+    ev.preventDefault();
+    const input = origin === 'file' ? file : new File([text], origin + '.txt', {type: 'text/plain'});
+    if (!input) return;
+    if (input.size > 2097152) { setMessage('Excluded locally. Select a file up to 2 MiB.'); return; }
+    setBusy(true);
+    setMessage('');
     try {
-      setUploading(true);
-      await apiClient.uploadDocument(caseId, file);
-      setUploadSuccess(`Ingested "${file.name}" into Evidence Pool.`);
-      onEvidenceUploaded();
-    } catch (err: any) {
-      alert(`Upload failed: ${err.message}`);
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  return (
-    <div className="space-y-6">
-      {/* Upload Box */}
-      <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 flex flex-col md:flex-row items-center justify-between gap-4">
-        <div>
-          <h3 className="text-base font-bold text-white flex items-center gap-2">
-            <Upload className="w-5 h-5 text-indigo-400" />
-            Ingest Searchable Evidence Documents
-          </h3>
-          <p className="text-xs text-slate-400 mt-1">
-            Upload PDF, DOCX, TXT, or JSON benchmark/financial reports. Automatically chunked, sanitized against prompt injection, and indexed with BM25.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <label className="cursor-pointer flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-sm transition-colors">
-            {uploading ? (
-              <>
-                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                Ingesting...
-              </>
-            ) : (
-              <>
-                <Upload className="w-4 h-4" />
-                Upload Document
-              </>
-            )}
-            <input
-              type="file"
-              onChange={handleFileUpload}
-              disabled={uploading}
-              className="hidden"
-              accept=".pdf,.docx,.doc,.txt,.json,.csv"
-            />
-          </label>
-        </div>
-      </div>
-
-      {uploadSuccess && (
-        <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-xs text-emerald-400 font-mono flex items-center gap-2">
-          <CheckCircle className="w-4 h-4 text-emerald-400" />
-          {uploadSuccess}
-        </div>
-      )}
-
-      {/* Evidence Catalog Grid */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-xs font-mono uppercase text-slate-400 tracking-wider">
-            Verifiable Evidence Records ({evidence.length} items)
-          </h3>
-          <span className="text-xs text-slate-500 font-mono">Module 6 Provenance</span>
-        </div>
-
-        {evidence.length === 0 ? (
-          <div className="bg-slate-950/40 border border-slate-900 rounded-2xl p-12 text-center text-slate-500">
-            <FileText className="w-10 h-10 mx-auto mb-3 opacity-30" />
-            No external evidence records attached yet. Upload documents or enter evidence during case creation.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {evidence.map((ev) => (
-              <div
-                key={ev.evidence_id}
-                className="bg-slate-900/60 border border-slate-800 rounded-xl p-5 space-y-3 hover:border-slate-700 transition-colors"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                    {ev.source_type}
-                  </span>
-                  <span className="text-xs font-mono text-slate-400">
-                    ID: {ev.evidence_id}
-                  </span>
-                </div>
-
-                <p className="text-sm text-slate-200 leading-relaxed font-sans">
-                  "{ev.content}"
-                </p>
-
-                {ev.source_reference && (
-                  <div className="text-xs text-slate-400 flex items-center gap-1.5 font-mono">
-                    <FileText className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>Provenance: {ev.source_reference}</span>
-                  </div>
-                )}
-
-                <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-xs font-mono text-slate-400">
-                  <div className="flex items-center gap-1">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Reliability: {(ev.reliability * 100).toFixed(0)}%</span>
-                  </div>
-                  <div>Strength: {(ev.strength * 100).toFixed(0)}%</div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-};
+      const metadata = origin === 'measurement' ? {...info, path: undefined, origin} :
+        {origin, revision: info.revision, path: origin === 'file' ? info.path || input.name : undefined};
+      const result = await apiClient.uploadDocument(caseId, input, metadata, preview);
+      if (preview) {
+        setPreview(undefined);
+        setMessage('Added to the draft. Review the selection before starting.');
+        onEvidenceUploaded();
+      } else setPreview(result);
+    } catch (e: any) {
+      setMessage('Excluded. ' + String(e.response?.data?.detail || 'Could not read source.'));
+      setPreview(undefined);
+    } finally { setBusy(false); }
+  }
+  return <div className="space-y-5">
+    <form onSubmit={send} className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6">
+      <h2 className="text-xl font-bold">Add a selected source</h2>
+      <p className="text-sm text-slate-400">Use source code, manifests, README, configuration excerpts, PDF, DOCX, TXT or JSON. Remove credentials first. Up to 2 MiB per file and 8 MiB per case.</p>
+      <fieldset disabled={busy || !!preview} className="space-y-4">
+        <label className="block text-sm">Source type<select className={inputStyle} value={origin}
+          onChange={e => {setOrigin(e.target.value); setFile(undefined); setInfo({}); setText(''); setMessage('');}}>
+          <option value="file">Selected file</option><option value="paste">Pasted excerpt</option><option value="measurement">Measurement</option>
+        </select></label>
+        {origin === 'file' ? <>
+          <input aria-label="Select source file" className="block max-w-full text-sm" type="file" required onChange={e => setFile(e.target.files?.[0])}/>
+          {field('path', 'Relative path including filename · defaults to filename')}
+        </> : <label className="block text-sm">Exact excerpt<textarea className={inputStyle} rows={5} required value={text} onChange={e => setText(e.target.value)}/></label>}
+        {field('revision', 'Reviewed revision · a snapshot is recorded automatically')}
+        {origin === 'measurement' && <div className="grid gap-3 sm:grid-cols-2">
+          {field('workload','Workload')}{field('environment','Environment')}{field('time_window','Time window')}
+          {field('units','Units')}{field('percentile','Percentile')}{field('observed_at','Observation date and time')}
+        </div>}
+      </fieldset>
+      {preview && <>
+        <p className="text-sm text-emerald-300">{preview.excerpts.length} usable excerpts · preview only</p>
+        {preview.excerpts.map(e => <Excerpt key={e.evidence_id} item={e}/>)}
+        <button type="button" className="mr-4 text-sm" disabled={busy} onClick={() => setPreview(undefined)}>Cancel preview</button>
+      </>}
+      <button className={actionStyle} disabled={busy}>{busy ? 'Checking…' : preview ? 'Add to draft' : 'Preview source'}</button>
+      {message && <p role="status" className="text-sm text-amber-300">{message}</p>}
+    </form>
+    <h3 className="font-semibold">Saved excerpts · {evidence.length}</h3>
+    {evidence.map(e => <Excerpt key={e.evidence_id} item={e}/>)}
+  </div>;
+}

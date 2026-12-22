@@ -18,7 +18,7 @@ from app.schemas.entities import DecisionCase, generate_id
 from app.schemas.enums import CaseState, HumanReviewAction
 from app.schemas.court import Verdict
 from app.orchestration.court_orchestrator import CourtOrchestrator, CourtEvent, IncompleteCourt
-from app.services.llm_provider import get_llm_provider
+from app.services.provider_scope import for_review
 from app.agents.sensitivity_engine import SensitivityEngine
 
 router = APIRouter(prefix="/api/cases", tags=["Court"])
@@ -102,7 +102,8 @@ async def start_court_session(
     saving = False
     try:
         decision = DecisionCase.model_validate_json(run.input_json)
-        orchestrator = CourtOrchestrator(provider=get_llm_provider(), event_callback=on_event)
+        decision, provider = for_review(decision)
+        orchestrator = CourtOrchestrator(provider=provider, event_callback=on_event)
         result = await orchestrator.execute_court_session(decision)
         await asyncio.gather(*pending)
         saving = True
@@ -221,7 +222,8 @@ async def run_what_if_scenario(case_id: str, req: WhatIfRequest, db: AsyncSessio
     decision = DecisionCase.model_validate_json(run.input_json if run else case.data_json)
     verdict = Verdict.model_validate(data["verdict"])
     await db.commit()
-    engine = SensitivityEngine(get_llm_provider())
+    decision, provider = for_review(decision)
+    engine = SensitivityEngine(provider)
     sensitivity, _ = await engine.run_sensitivity_analysis(decision, verdict)
     return {"case_id": case_id, "run_id": run.run_id if run else None,
             "condition_tested": req.condition, "sensitivity_analysis": sensitivity}

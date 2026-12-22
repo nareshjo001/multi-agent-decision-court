@@ -58,7 +58,7 @@ class DefenseAgent:
         findings_context: Optional[List[AgentFinding]] = None,
     ) -> Tuple[DefenseBatchOutput, List[Argument], List[AgentFinding]]:
         claims_str = "\n".join([f"[{c.claim_id}] {c.statement}" for c in case.claims])
-        ev_str = "\n".join([f"[{e.evidence_id}] {e.content} (Reliability: {e.reliability})" for e in case.evidence])
+        ev_str = "\n".join([f"[{e.evidence_id}] {e.content} (Provenance: {e.provenance_reason})" for e in case.evidence])
         
         pros_str = ""
         if prosecution_arguments:

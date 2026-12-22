@@ -171,10 +171,10 @@ class DecisionGraph:
             )
             for c_id in ev.claims_supported:
                 if dg.get_node(c_id):
-                    dg.add_edge(ev.evidence_id, c_id, EdgeType.SUPPORTS, weight=ev.strength)
+                    dg.add_edge(ev.evidence_id, c_id, EdgeType.SUPPORTS, weight=ev.strength or 0.0)
             for c_id in ev.claims_contradicted:
                 if dg.get_node(c_id):
-                    dg.add_edge(ev.evidence_id, c_id, EdgeType.CONTRADICTS, weight=ev.strength)
+                    dg.add_edge(ev.evidence_id, c_id, EdgeType.CONTRADICTS, weight=ev.strength or 0.0)
 
         # 6. Assumptions
         for a in case.assumptions:
@@ -232,7 +232,7 @@ class DecisionGraph:
             if data.get("relation") == EdgeType.SUPPORTS:
                 supporting_nodes.append(u)
                 weight = data.get("weight", 1.0)
-                node_conf = self._graph.nodes[u].get("confidence", 1.0)
+                node_conf = self._graph.nodes[u].get("confidence", 1.0) or 0.0
                 total_support += weight * node_conf
 
         return total_support, supporting_nodes
@@ -251,7 +251,7 @@ class DecisionGraph:
             if data.get("relation") in (EdgeType.CONTRADICTS, EdgeType.REFUTES, EdgeType.VIOLATES):
                 contradicting_nodes.append(u)
                 weight = data.get("weight", 1.0)
-                node_conf = self._graph.nodes[u].get("confidence", 1.0)
+                node_conf = self._graph.nodes[u].get("confidence", 1.0) or 0.0
                 total_contradiction += weight * node_conf
 
         return total_contradiction, contradicting_nodes

@@ -1,21 +1,77 @@
-"""
-Document Ingestion & Provenance Extraction.
-Implements Module 5 (Document Ingestion), Module 6 (Evidence & Provenance),
-and Module 38 (Security & Prompt Injection Sanitization).
-"""
-
-from dataclasses import dataclass
+"""Local extraction only. Never execute, import or fetch content from a source."""
+from dataclasses import dataclass, field
+from hashlib import sha256
 import io
 import json
-import os
+from pathlib import PurePosixPath
 import re
-from typing import Any, Dict, List, Optional
-from datetime import datetime, timezone
-import pypdf
+from zipfile import ZipFile
+
 import docx
+import pypdf
 
 from app.schemas.enums import ProvenanceType
 from app.schemas.entities import Evidence, generate_id
+
+FILE_LIMIT = 2 * 1024 * 1024
+TOTAL_BYTES = 8 * 1024 * 1024
+TEXT_LIMIT = 60_000
+TOTAL_TEXT = 120_000
+MAX_SOURCES = 24
+MAX_EXCERPTS = 128
+TEXT_TYPES = set("""
+.txt .log .csv .tsv .md .rst .json .jsonl .yaml .yml .toml .ini .xml .properties
+.py .js .jsx .ts .tsx .mjs .cjs .java .kt .go .mod .rs .rb .php .cs .cpp .cc .c .h
+.hpp .swift .sql .sh .ps1 .tf .gradle .lock .conf .cfg .css .html .vue .svelte
+""".split())
+BLOCKED = {".git", ".ssh", ".aws", ".venv", "venv", "node_modules", "vendor",
+           "dist", "build", "target", "__pycache__", ".next", "coverage", "site-packages"}
+SECRET = re.compile(
+    r"(?i)(?:-----BEGIN [\w ]*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|AKIA)[a-z0-9_-]{8,}"
+    r"|(?:password|passwd|authorization|api[_ -]?key|token|secret|access[_-]?key|private[_-]?key)"
+    r"""["']?\s*[:=]\s*\S+|bearer\s+\S+|\w+://[^/\s:]+:[^/\s]+@)"""
+)
+
+
+class Rejected(ValueError):
+    """Content-free reason suitable for an exclusion audit entry."""
+
+
+def check_text(text: str):
+    if SECRET.search(text):
+        raise Rejected("Possible credential. Remove it before submitting.")
+    if re.search(r"[\x00-\x08\x0b\x0e-\x1f\x7f]", text):
+        raise Rejected("Binary or unsupported control characters.")
+
+
+def check_path(name: str):
+    parts = name.lower().split("/")
+    if (not name or len(name) > 240 or re.search(r"[\\:%\x00-\x1f]", name)
+            or any(p in {"", ".", ".."} or p != p.strip().rstrip(".") for p in parts)):
+        raise Rejected("Use a project-relative path without traversal.")
+    if any(p in BLOCKED or ".env" in p or p.endswith((".min.js", ".min.css", ".generated.ts"))
+           or re.search(r"credential|secret|id_rsa|\.pem$|\.key$", p)
+           for p in parts):
+        raise Rejected("Environment, credential or generated path excluded.")
+    check_text(name)
+    suffix = PurePosixPath(name).suffix.lower()
+    if suffix == ".doc":
+        raise Rejected("Legacy DOC is unsupported. Convert to DOCX or text.")
+    if suffix not in TEXT_TYPES | {".pdf", ".docx"} and parts[-1] not in {
+        "readme", "dockerfile", "makefile", "gemfile", "procfile", "pipfile"
+    }:
+        raise Rejected("Unsupported file type. Select a source file or a text excerpt.")
+    return suffix
+
+
+def sanitize_untrusted_text(text: str, *, preserve_spacing=False) -> str:
+    cleaned = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", "", text or "")
+    sanitized = re.sub(
+        r"ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|system\s*prompt\s*override"
+        r"|you\s+are\s+now\s+in\s+developer\s+mode|<script[\s\S]*?</script>",
+        "[FILTERED_UNTRUSTED_INSTRUCTION]", cleaned, flags=re.I,
+    )
+    return sanitized if preserve_spacing else sanitized.strip()
 
 
 @dataclass
@@ -23,133 +79,106 @@ class DocumentChunk:
     chunk_id: str
     doc_name: str
     content: str
-    page_number: Optional[int] = None
-    section: Optional[str] = None
-    metadata: Optional[Dict[str, Any]] = None
+    page_number: int | None = None
+    section: str | None = None
+    metadata: dict = field(default_factory=dict)
 
-    def to_evidence(self, reliability: float = 0.85) -> Evidence:
-        provenance = f"{self.doc_name}"
-        if self.page_number is not None:
-            provenance += f", Page {self.page_number}"
+    def to_evidence(self) -> Evidence:
+        ref = self.doc_name
+        if self.page_number:
+            ref += f", page {self.page_number}"
         if self.section:
-            provenance += f", Section: {self.section}"
-            
+            ref += f", {self.section}"
+        if "line_start" in self.metadata:
+            ref += f", lines {self.metadata['line_start']}-{self.metadata['line_end']}"
         return Evidence(
-            evidence_id=generate_id("E-DOC"),
-            source_type=ProvenanceType.DOCUMENT_DERIVED,
-            source_reference=provenance,
-            content=self.content,
-            reliability=reliability,
-            metadata=self.metadata or {},
+            evidence_id=generate_id("E-DOC"), source_type=ProvenanceType.DOCUMENT_DERIVED,
+            source_reference=ref, content=self.content, metadata=self.metadata,
+            provenance_reason="Selected excerpt. Accuracy and applicability have not been verified.",
         )
 
 
-def sanitize_untrusted_text(text: str) -> str:
-    """
-    Sanitizes external document text against prompt injection attempts (Module 38).
-    Neutralizes system-prompt override phrases and control chars.
-    """
-    if not text:
-        return ""
-    
-    # Strip null bytes and non-printable control characters
-    cleaned = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", "", text)
-    
-    # Neutralize prompt injection markers like "System Prompt Override", "Ignore previous instructions"
-    patterns = [
-        r"(?i)ignore\s+(all\s+)?(previous|prior)\s+instructions",
-        r"(?i)system\s*prompt\s*override",
-        r"(?i)you\s+are\s+now\s+in\s+developer\s+mode",
-        r"(?i)<script[\s\S]*?</script>",
-    ]
-    for pattern in patterns:
-        cleaned = re.sub(pattern, "[FILTERED_UNTRUSTED_INSTRUCTION]", cleaned)
-
-    return cleaned.strip()
-
-
-def chunk_text(
-    text: str,
-    doc_name: str,
-    chunk_size: int = 500,
-    chunk_overlap: int = 100,
-    page_num: Optional[int] = None,
-    section: Optional[str] = None,
-) -> List[DocumentChunk]:
-    """
-    Chunks text into manageable overlapping segments with metadata provenance.
-    """
-    sanitized = sanitize_untrusted_text(text)
-    words = sanitized.split()
-    if not words:
-        return []
-
+def chunk_text(text, doc_name, chunk_size=4000, chunk_overlap=0, page_num=None, section=None):
+    # Keep whole physical lines, including indentation and CRLF.
+    check_text(text)
+    lines = text.splitlines(keepends=True)
     chunks = []
-    start = 0
-    step = max(1, chunk_size - chunk_overlap)
-    
-    while start < len(words):
-        chunk_words = words[start : start + chunk_size]
-        chunk_str = " ".join(chunk_words)
-        chunks.append(
-            DocumentChunk(
-                chunk_id=generate_id("CHK"),
-                doc_name=doc_name,
-                content=chunk_str,
-                page_number=page_num,
-                section=section,
-            )
-        )
-        start += step
-
+    first = 0
+    while first < len(lines):
+        end = first
+        size = 0
+        while end < len(lines) and (end == first or size + len(lines[end]) <= chunk_size):
+            size += len(lines[end])
+            end += 1
+        exact = "".join(lines[first:end])
+        if exact.strip():
+            chunks.append(DocumentChunk(generate_id("CHK"), doc_name, exact, page_num, section, {
+                "line_start": first + 1, "line_end": end, "page": page_num, "section": section,
+                "search_text": " ".join(sanitize_untrusted_text(exact).split()),
+            }))
+        first = end
     return chunks
 
 
+def extract(data, ext, limitations):
+    if ext == ".pdf":
+        reader = pypdf.PdfReader(io.BytesIO(data))
+        if reader.is_encrypted or len(reader.pages) > 80:
+            raise Rejected("Encrypted PDF or more than 80 pages.")
+        limitations.append("PDF text only. Layout, images and OCR are unavailable.")
+        for index, page in enumerate(reader.pages, 1):
+            text = page.extract_text() or ""
+            if not text.strip():
+                limitations.append(f"Page {index} has no extractable text. OCR may be needed.")
+            yield text, index, None
+    elif ext == ".docx":
+        with ZipFile(io.BytesIO(data)) as archive:
+            if len(archive.infolist()) > 512 or sum(i.file_size for i in archive.infolist()) > TOTAL_BYTES:
+                raise Rejected("DOCX exceeds the expanded archive limit.")
+        document = docx.Document(io.BytesIO(data))
+        limitations.append("Body paragraphs and table cells only. Images and headers excluded.")
+        for index, paragraph in enumerate(document.paragraphs, 1):
+            yield paragraph.text, None, f"paragraph {index}"
+        for n, table in enumerate(document.tables, 1):
+            for r, row in enumerate(table.rows, 1):
+                for c, cell in enumerate(row.cells, 1):
+                    yield cell.text, None, f"table {n}, row {r}, cell {c}"
+    else:
+        text = data.decode("utf-8-sig")
+        if ext in {".json", ".jsonl"}:
+            for record in ([text] if ext == ".json" else text.splitlines()):
+                if record.strip():
+                    check_text(json.dumps(json.loads(record), ensure_ascii=False))
+        yield text, None, None
+
+
 class DocumentParser:
-    """
-    Multi-format document parser supporting PDF, DOCX, TXT, CSV, JSON.
-    """
-
     @staticmethod
-    def parse_pdf(file_bytes: bytes, filename: str) -> List[DocumentChunk]:
-        reader = pypdf.PdfReader(io.BytesIO(file_bytes))
-        chunks = []
-        for idx, page in enumerate(reader.pages):
-            page_text = page.extract_text() or ""
-            if page_text.strip():
-                page_chunks = chunk_text(page_text, doc_name=filename, page_num=idx + 1)
-                chunks.extend(page_chunks)
-        return chunks
-
-    @staticmethod
-    def parse_docx(file_bytes: bytes, filename: str) -> List[DocumentChunk]:
-        doc = docx.Document(io.BytesIO(file_bytes))
-        full_text = "\n".join([p.text for p in doc.paragraphs if p.text.strip()])
-        return chunk_text(full_text, doc_name=filename)
-
-    @staticmethod
-    def parse_txt(file_bytes: bytes, filename: str) -> List[DocumentChunk]:
-        text = file_bytes.decode("utf-8", errors="replace")
-        return chunk_text(text, doc_name=filename)
-
-    @staticmethod
-    def parse_json(file_bytes: bytes, filename: str) -> List[DocumentChunk]:
-        text = file_bytes.decode("utf-8", errors="replace")
+    def parse_file(file_bytes: bytes, filename: str) -> list[DocumentChunk]:
+        ext = check_path(filename)
+        if len(file_bytes) > FILE_LIMIT:
+            raise Rejected("File exceeds 2 MiB.")
+        limits, chunks = [], []
+        count = 0
         try:
-            data = json.loads(text)
-            formatted = json.dumps(data, indent=2)
-            return chunk_text(formatted, doc_name=filename)
-        except Exception:
-            return chunk_text(text, doc_name=filename)
-
-    @classmethod
-    def parse_file(cls, file_bytes: bytes, filename: str) -> List[DocumentChunk]:
-        ext = os.path.splitext(filename)[1].lower()
-        if ext == ".pdf":
-            return cls.parse_pdf(file_bytes, filename)
-        elif ext in (".docx", ".doc"):
-            return cls.parse_docx(file_bytes, filename)
-        elif ext in (".json", ".jsonl"):
-            return cls.parse_json(file_bytes, filename)
-        else:  # Fallback for txt, csv, md, etc.
-            return cls.parse_txt(file_bytes, filename)
+            for text, page, section in extract(file_bytes, ext, limits):
+                count += len(text)
+                if count > TEXT_LIMIT:
+                    raise Rejected("File exceeds 60,000 extracted characters.")
+                chunks.extend(chunk_text(text, filename, page_num=page, section=section))
+                if len(chunks) > MAX_EXCERPTS:
+                    raise Rejected("Too many excerpts. Select a smaller section.")
+        except Rejected:
+            raise
+        except Exception as exc:
+            raise Rejected("Malformed, encrypted or unsupported document encoding.") from exc
+        if not chunks:
+            raise Rejected("No extractable text. Scanned PDFs need OCR." if ext == ".pdf"
+                           else "No usable text in the selected material.")
+        source_id = generate_id("SRC")
+        digest = sha256(file_bytes).hexdigest()
+        for chunk in chunks:
+            chunk.metadata.update(source_id=source_id, snapshot=digest, path=filename,
+                                  limitations=list(limits), origin="file")
+        chunks[0].metadata["source_bytes"] = len(file_bytes)
+        return chunks

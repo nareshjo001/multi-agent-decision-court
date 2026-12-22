@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { CaseResponse, VerdictData, SensitivityData } from '../types';
+import { CaseResponse, VerdictData, SensitivityData, DraftInput } from '../types';
 
 const API_BASE = 'http://localhost:8000/api';
 
@@ -19,16 +19,21 @@ export const apiClient = {
     return res.data;
   },
 
-  async createCase(payload: { raw_text?: string; title?: string; problem?: string; proposed_decision?: string; context?: string }): Promise<CaseResponse> {
+  async createCase(payload: DraftInput): Promise<CaseResponse> {
     const res = await axios.post(`${API_BASE}/cases`, payload);
     return res.data;
   },
 
-  async uploadDocument(caseId: string, file: File) {
+  async confirm(caseId: string, payload: object) {
+    return (await axios.post(API_BASE + '/cases/' + caseId + '/confirm', payload)).data;
+  },
+
+  async uploadDocument(caseId: string, file: File, metadata: object, preview?: {version: number; snapshot: string}) {
     const formData = new FormData();
     formData.append('file', file);
+    formData.append('metadata', JSON.stringify(metadata));
     const res = await axios.post(`${API_BASE}/cases/${caseId}/upload`, formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
+      params: preview ? {version: preview.version, snapshot: preview.snapshot} : {preview: true},
     });
     return res.data;
   },

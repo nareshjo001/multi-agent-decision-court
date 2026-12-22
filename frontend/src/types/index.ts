@@ -27,13 +27,20 @@ export interface EvidenceItem {
   source_type: string;
   source_reference?: string;
   content: string;
-  reliability: number;
-  strength: number;
+  reliability: number | null;
+  strength: number | null;
+  timestamp: string;
+  provenance_reason: string;
+  metadata: Record<string, any>;
   claims_supported: string[];
   claims_contradicted: string[];
 }
 
 export interface ClaimItem {
+  origin: string;
+  source_line?: number;
+  original_statement?: string;
+  source_evidence_ids: string[];
   claim_id: string;
   statement: string;
   category?: string;
@@ -77,7 +84,21 @@ export interface AlternativeItem {
   requirement_fit_score: number;
 }
 
+export type DraftInput = Record<string, string | string[] | null>;
+export type ProviderScope = { mode: 'DEMO' | 'LIVE'; provider: string; model: string; destination: string };
+
 export interface DecisionCaseData {
+  current_system?: string;
+  raw_text?: string;
+  target_metric?: string;
+  units?: string;
+  workload?: string;
+  known_gaps: string[];
+  confirmed: boolean;
+  inferred_fields: string[];
+  included_evidence_ids: string[];
+  exclusions: string[];
+  provider_scope?: ProviderScope;
   case_id: string;
   title: string;
   problem: string;
@@ -97,7 +118,7 @@ export interface GraphNode {
   id: string;
   label: string;
   node_type: string;
-  confidence: number;
+  confidence: number | null;
   properties: Record<string, any>;
 }
 

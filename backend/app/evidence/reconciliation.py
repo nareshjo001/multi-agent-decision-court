@@ -52,7 +52,7 @@ class EvidenceReconciliationEngine:
             return [], []
 
         ev_str = "\n".join([
-            f"[{e.evidence_id}] Source: {e.source_type.value}, Ref: {e.source_reference or 'N/A'}, Date: {e.timestamp.isoformat()}, Reliability: {e.reliability}\nContent: {e.content}"
+            f"[{e.evidence_id}] Source: {e.source_type.value}, Ref: {e.source_reference or 'N/A'}, Observed: {e.metadata.get('observed_at') or 'unknown'}, Provenance: {e.provenance_reason}\nContent: {e.content}"
             for e in conflicting_evidence
         ])
 

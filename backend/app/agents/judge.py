@@ -171,6 +171,21 @@ class JudgeAgent:
             recommended_next_actions=result.recommended_next_actions,
         )
 
+        if case.intake_version and not case.evidence:
+            verdict_obj.verdict = VerdictStatus.INSUFFICIENT_EVIDENCE
+            verdict_obj.critical_decision_drivers = ["No source selected for this trial"]
+            verdict_obj.unresolved_questions = list(case.known_gaps)
+            verdict_obj.confidence = 0
+            verdict_obj.decision_correctness = DecisionCorrectness(
+                status=DecisionCorrectnessStatus.UNCERTAIN, confidence=0,
+                summary="No selected evidence to evaluate the proposal.")
+            verdict_obj.decision_justification = DecisionJustification(
+                status=DecisionJustificationStatus.INSUFFICIENT, confidence=0,
+                summary="The proposal alone cannot establish its outcome.")
+            verdict_obj.summary_verdict_rationale = "No evidence was included in this review."
+            verdict_obj.missing_information = case.known_gaps + ["A measurement or source for the proposed change"]
+            verdict_obj.recommended_next_actions = ["Select a baseline and a comparable result for the target workload."]
+
         judge_findings = [
             AgentFinding(
                 case_id=case.case_id,

@@ -32,9 +32,10 @@ class Evidence(BaseModel):
     content: str
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     author: Optional[str] = None
-    reliability: float = Field(default=0.7, ge=0.0, le=1.0)
-    relevance: float = Field(default=0.8, ge=0.0, le=1.0)
-    strength: float = Field(default=0.7, ge=0.0, le=1.0)
+    provenance_reason: str = "Source supplied without an independent assessment."
+    reliability: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    relevance: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    strength: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     claims_supported: List[str] = Field(default_factory=list)
     claims_contradicted: List[str] = Field(default_factory=list)
     metadata: Dict[str, Any] = Field(default_factory=dict)
@@ -44,6 +45,10 @@ class Evidence(BaseModel):
 
 # Module 10: Claim Decomposer
 class Claim(BaseModel):
+    origin: str = "supplied"
+    original_statement: Optional[str] = None
+    source_line: Optional[int] = None
+    source_evidence_ids: List[str] = Field(default_factory=list)
     claim_id: str = Field(default_factory=lambda: generate_id("C"))
     statement: str
     category: Optional[str] = None
@@ -133,7 +138,7 @@ class DecisionGraphNode(BaseModel):
     label: str
     node_type: NodeType
     properties: Dict[str, Any] = Field(default_factory=dict)
-    confidence: float = 1.0
+    confidence: Optional[float] = 1.0
 
 
 class DecisionGraphEdge(BaseModel):
@@ -168,6 +173,18 @@ class AgentFinding(BaseModel):
 
 # Module 3: Universal Case Input
 class DecisionCase(BaseModel):
+    intake_version: int = 0
+    raw_text: Optional[str] = None
+    current_system: Optional[str] = None
+    target_metric: Optional[str] = None
+    units: Optional[str] = None
+    workload: Optional[str] = None
+    known_gaps: List[str] = Field(default_factory=list)
+    inferred_fields: List[str] = Field(default_factory=list)
+    confirmed: bool = False
+    provider_scope: Dict[str, str] = Field(default_factory=dict)
+    included_evidence_ids: List[str] = Field(default_factory=list)
+    exclusions: List[str] = Field(default_factory=list)
     case_id: str = Field(default_factory=lambda: generate_id("CASE"))
     title: str = "Untitled Decision Case"
     problem: str

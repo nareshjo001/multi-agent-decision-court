@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { CaseResponse, VerdictData, CourtEvent, ArgumentItem, CrossExamTurnItem } from '../types';
+import { ProviderBanner, ReviewDraft } from '../components/DraftFields';
+import { ProviderScope, CaseResponse, VerdictData, CourtEvent, ArgumentItem, CrossExamTurnItem } from '../types';
 import { apiClient } from '../api/client';
 import { LiveCourtRoom } from '../components/LiveCourtRoom';
 import { DecisionGraphViewer } from '../components/DecisionGraphViewer';
@@ -23,6 +24,7 @@ import {
 
 export const CaseWorkspace: React.FC = () => {
   const { caseId } = useParams<{ caseId: string }>();
+  const [scope, setScope] = useState<ProviderScope>();
   const [caseData, setCaseData] = useState<CaseResponse | null>(null);
   const [verdict, setVerdict] = useState<VerdictData | null>(null);
   const [events, setEvents] = useState<CourtEvent[]>([]);
@@ -47,7 +49,7 @@ export const CaseWorkspace: React.FC = () => {
     if (!caseId) return;
     const request = ++revision.current;
     try {
-      const item = await apiClient.getCase(caseId);
+      const [item, health] = await Promise.all([apiClient.getCase(caseId), apiClient.getHealth()]);
       const ready = ['VERDICT_READY', 'HUMAN_REVIEW', 'CLOSED'].includes(item.state);
       const [details, result] = await Promise.all([
         apiClient.getFindings(caseId),
@@ -55,6 +57,7 @@ export const CaseWorkspace: React.FC = () => {
       ]);
       if (request !== revision.current) return;
       if (result && result.run_id !== details.run_id) throw new Error('Trial changed');
+      setScope(health.provider_scope);
       setCaseData(item);
       setVerdict(result?.verdict ?? null);
       setArgumentsList(details.arguments ?? []);
@@ -136,7 +139,11 @@ export const CaseWorkspace: React.FC = () => {
     );
   }
 
+  const confirmed = caseData.data.confirmed && scope && caseData.data.provider_scope &&
+    (Object.keys(scope) as (keyof ProviderScope)[]).every(key => caseData.data.provider_scope?.[key] === scope[key]);
+  const showDraft = activeTab === 'draft' || (activeTab === 'court' && !confirmed);
   const tabs = [
+    { id: 'draft', label: 'Review draft', icon: FileText },
     { id: 'court', label: 'Live Court Room', icon: Gavel },
     { id: 'graph', label: 'Decision Graph', icon: Network },
     { id: 'evidence', label: 'Evidence & Documents', icon: FileText },
@@ -183,6 +190,10 @@ export const CaseWorkspace: React.FC = () => {
         </div>
       </div>
 
+      {scope && !showDraft && <ProviderBanner scope={caseData.data.confirmed && verdict ? caseData.data.provider_scope || scope : scope}/>}
+      {!!caseData.data.exclusions?.length && <p className="text-sm text-amber-300">
+        Excluded material cannot support this decision. {caseData.data.exclusions.join(' · ')}
+      </p>}
       {notice && <p role="status" className="text-sm text-amber-300">{notice}</p>}
 
       {/* Navigation Tabs */}
@@ -212,7 +223,15 @@ export const CaseWorkspace: React.FC = () => {
 
       {/* Tab Content */}
       <div className="mt-6">
-        {activeTab === 'court' && (
+        {scope && !isRunning && (
+          <div hidden={!showDraft}>
+            <ReviewDraft key={caseData.case_id + String(caseData.data.confirmed) + JSON.stringify(scope)}
+              item={caseData} scope={scope}
+              onConfirmed={() => { clearResult(); setActiveTab('court'); void refresh(); }}/>
+          </div>
+        )}
+        {activeTab === 'draft' && isRunning && <p>Editing is paused during a trial.</p>}
+        {activeTab === 'court' && (confirmed || isRunning) && (
           <LiveCourtRoom
             caseId={caseId!}
             state={isRunning ? 'ANALYZING' : caseData.state}

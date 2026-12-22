@@ -1,211 +1,178 @@
-"""
-Case Management REST Endpoints.
-Implements Module 2 (Case Management), Module 4 (NLP Decomposer API),
-Module 5 (Document Upload Ingestion), and Module 35 (Versioning).
-"""
-
+"""Versioned local intake and explicit evidence selection."""
 import json
-from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from pydantic import BaseModel
-from sqlalchemy import update
-from app.api.auth import LOCAL_ORG, LOCAL_OWNER, local_cases, require_case
-from sqlalchemy.ext.asyncio import AsyncSession
 
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from pydantic import ValidationError
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
+
+from app.api.auth import LOCAL_ORG, LOCAL_OWNER, local_cases, require_case
+from app.decision_graph.graph_engine import DecisionGraph
+from app.evidence.doc_ingestion import (
+    DocumentParser, Rejected, check_path, FILE_LIMIT, TOTAL_BYTES, TOTAL_TEXT,
+    MAX_SOURCES, MAX_EXCERPTS,
+)
+from app.intake import Submission, Confirmation, SourceInfo, build_case, check_fields, confirm
 from app.models.database import get_db
 from app.models.db_models import CaseDB, CaseVersionDB, AuditLogDB
-from app.schemas.entities import DecisionCase, Evidence, generate_id
-from app.schemas.enums import CaseState, ProvenanceType
-from app.decision_graph.graph_engine import DecisionGraph
-from app.agents.decomposer import CaseDecomposer
-from app.evidence.doc_ingestion import DocumentParser
-from app.services.llm_provider import get_llm_provider
+from app.schemas.entities import DecisionCase
+from app.services.provider_scope import describe
 
 router = APIRouter(prefix="/api/cases", tags=["Cases"])
 
 
-class CreateCaseRequest(BaseModel):
-    title: Optional[str] = None
-    problem: Optional[str] = None
-    proposed_decision: Optional[str] = None
-    raw_text: Optional[str] = None
-    context: Optional[str] = None
-    requirements: List[str] = []
-    constraints: List[str] = []
+def read(row):
+    if row.data_json and row.data_json != "{}":
+        return DecisionCase.model_validate_json(row.data_json)
+    return DecisionCase(case_id=row.case_id, title=row.title, problem=row.problem,
+                        proposed_decision=row.proposed_decision, version=row.version)
 
 
-class CaseResponse(BaseModel):
-    case_id: str
-    title: str
-    problem: str
-    proposed_decision: str
-    state: str
-    version: int
-    data: Dict[str, Any]
-    graph: Dict[str, Any]
+def response(row):
+    case = read(row)
+    return {"case_id": row.case_id, "title": row.title, "problem": row.problem,
+            "proposed_decision": row.proposed_decision, "state": row.state, "version": row.version,
+            "data": case.model_dump(mode="json"), "graph": DecisionGraph.from_case(case).to_data()}
 
 
-@router.post("", response_model=CaseResponse, status_code=status.HTTP_201_CREATED)
-async def create_case(req: CreateCaseRequest, db: AsyncSession = Depends(get_db)):
-    provider = get_llm_provider()
-    target_case_id = generate_id("CASE")
-
-    # If raw free-form text is provided, decompose using Module 4 Decomposer
-    if req.raw_text and (not req.problem or not req.proposed_decision):
-        decomposer = CaseDecomposer(provider)
-        decision_case = await decomposer.decompose_text(req.raw_text, case_id=target_case_id)
-        if req.title:
-            decision_case.title = req.title
+async def save(db, case, event, **details):
+    creating = event == "CASE_CREATED"
+    if not creating:
+        case.version += 1
+    snapshot = case.model_dump_json()
+    fields = dict(title=case.title, problem=case.problem, proposed_decision=case.proposed_decision,
+                  context=case.context, version=case.version, data_json=snapshot, state="DRAFT")
+    if creating:
+        db.add(CaseDB(case_id=case.case_id, organization_id=LOCAL_ORG, created_by=LOCAL_OWNER, **fields))
     else:
-        if not req.problem or not req.proposed_decision:
-            raise HTTPException(status_code=400, detail="Either 'raw_text' or both 'problem' and 'proposed_decision' must be provided.")
-        
-        decision_case = DecisionCase(
-            case_id=target_case_id,
-            title=req.title or "Untitled Decision Case",
-            problem=req.problem,
-            proposed_decision=req.proposed_decision,
-            context=req.context,
-        )
-
-    graph = DecisionGraph.from_case(decision_case)
-    case_dict = decision_case.model_dump(mode="json")
-
-    case_db = CaseDB(
-        organization_id=LOCAL_ORG,
-        created_by=LOCAL_OWNER,
-        case_id=target_case_id,
-        title=decision_case.title,
-        problem=decision_case.problem,
-        proposed_decision=decision_case.proposed_decision,
-        context=decision_case.context,
-        state=CaseState.DRAFT.value,
-        version=1,
-        data_json=json.dumps(case_dict),
-    )
-    db.add(case_db)
-
-    # Add initial version snapshot (Module 35)
-    version_db = CaseVersionDB(
-        case_id=target_case_id,
-        version=1,
-        snapshot_json=json.dumps(case_dict),
-        change_summary="Initial case creation",
-    )
-    db.add(version_db)
-
-    # Add audit log (Module 37)
-    audit = AuditLogDB(
-        case_id=target_case_id,
-        event_type="CASE_CREATED",
-        actor="user",
-        details=json.dumps({"title": decision_case.title}),
-    )
-    db.add(audit)
-
+        changed = await db.execute(update(CaseDB).where(
+            CaseDB.case_id == case.case_id, CaseDB.version == case.version - 1,
+            CaseDB.state != "ANALYZING",
+        ).values(**fields))
+        if not changed.rowcount:
+            raise HTTPException(409, "Case changed or a trial is active. Refresh the draft.")
+    db.add(CaseVersionDB(case_id=case.case_id, version=case.version,
+                         snapshot_json=snapshot, change_summary=event))
+    db.add(AuditLogDB(case_id=case.case_id, event_type=event, actor=LOCAL_OWNER,
+                      details=json.dumps({"version": case.version, **details})))
     await db.commit()
 
-    return CaseResponse(
-        case_id=target_case_id,
-        title=decision_case.title,
-        problem=decision_case.problem,
-        proposed_decision=decision_case.proposed_decision,
-        state=CaseState.DRAFT.value,
-        version=1,
-        data=case_dict,
-        graph=graph.to_data().model_dump(),
-    )
+
+@router.post("", status_code=201)
+async def create_case(req: Submission, db: AsyncSession = Depends(get_db)):
+    try:
+        case = build_case(req)
+    except Rejected as exc:
+        raise HTTPException(422, str(exc)) from exc
+    await save(db, case, "CASE_CREATED", title=case.title)
+    return response(await require_case(db, case.case_id))
 
 
-@router.get("", response_model=List[CaseResponse])
+@router.get("")
 async def list_cases(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(local_cases().order_by(CaseDB.created_at.desc()))
-    cases = result.scalars().all()
-
-    response = []
-    for c in cases:
-        data = json.loads(c.data_json or "{}")
-        d_case = DecisionCase.model_validate(data) if data else DecisionCase(case_id=c.case_id, title=c.title, problem=c.problem, proposed_decision=c.proposed_decision)
-        graph = DecisionGraph.from_case(d_case)
-        response.append(
-            CaseResponse(
-                case_id=c.case_id,
-                title=c.title,
-                problem=c.problem,
-                proposed_decision=c.proposed_decision,
-                state=c.state,
-                version=c.version,
-                data=data,
-                graph=graph.to_data().model_dump(),
-            )
-        )
-    return response
+    rows = await db.scalars(local_cases().order_by(CaseDB.created_at.desc()))
+    return [response(row) for row in rows]
 
 
-@router.get("/{case_id}", response_model=CaseResponse)
+@router.get("/{case_id}")
 async def get_case(case_id: str, db: AsyncSession = Depends(get_db)):
-    c = await require_case(db, case_id)
+    return response(await require_case(db, case_id))
 
-    data = json.loads(c.data_json or "{}")
-    d_case = DecisionCase.model_validate(data) if data else DecisionCase(case_id=c.case_id, title=c.title, problem=c.problem, proposed_decision=c.proposed_decision)
-    graph = DecisionGraph.from_case(d_case)
 
-    return CaseResponse(
-        case_id=c.case_id,
-        title=c.title,
-        problem=c.problem,
-        proposed_decision=c.proposed_decision,
-        state=c.state,
-        version=c.version,
-        data=data,
-        graph=graph.to_data().model_dump(),
-    )
+@router.get("/{case_id}/versions/{version}")
+async def get_version(case_id: str, version: int, db: AsyncSession = Depends(get_db)):
+    await require_case(db, case_id)
+    old = await db.scalar(select(CaseVersionDB).where(
+        CaseVersionDB.case_id == case_id, CaseVersionDB.version == version))
+    if old is None:
+        raise HTTPException(404, "Version not found.")
+    return json.loads(old.snapshot_json)
+
+
+@router.post("/{case_id}/confirm")
+async def confirm_draft(case_id: str, req: Confirmation, db: AsyncSession = Depends(get_db)):
+    case = read(await require_case(db, case_id))
+    scope = describe()
+    if req.version != case.version or req.provider_scope != scope:
+        raise HTTPException(409, "Draft or provider changed. Refresh before confirming.")
+    if scope["mode"] == "LIVE" and not req.allow_live:
+        raise HTTPException(409, "Explicit permission for live processing is required.")
+    try:
+        confirm(case, req)
+    except Rejected as exc:
+        raise HTTPException(422, str(exc)) from exc
+    rejected = await db.scalars(select(AuditLogDB.details).where(
+        AuditLogDB.case_id == case_id, AuditLogDB.event_type == "SOURCE_EXCLUDED"))
+    case.exclusions = sorted({json.loads(d)["reason"] for d in rejected})
+    case.exclusions.extend(f"{e.evidence_id} withheld by reviewer" for e in case.evidence
+                           if e.evidence_id not in case.included_evidence_ids)
+    await save(db, case, "DRAFT_CONFIRMED", scope=scope, included=case.included_evidence_ids,
+               exclusions=case.exclusions)
+    return response(await require_case(db, case_id))
+
+
+def extract_selection(case, raw, name, info):
+    check_path(name)
+    check_fields(info)
+    path = info.path or name
+    if info.path and path.split("/")[-1] != name.split("/")[-1]:
+        raise Rejected("Relative path must end with the selected filename.")
+    if len(raw) > FILE_LIMIT:
+        raise Rejected("File exceeds 2 MiB.")
+    existing = case.evidence
+    used = sum(e.metadata.get("source_bytes", 0) for e in existing)
+    if used + len(raw) > TOTAL_BYTES:
+        raise Rejected("Case exceeds 8 MiB of source files.")
+    if len({e.metadata.get("source_id", e.evidence_id) for e in existing}) >= MAX_SOURCES:
+        raise Rejected("Case exceeds 24 sources.")
+    chunks = DocumentParser.parse_file(raw, path)
+    if (sum(len(e.content) for e in [*existing, *chunks]) > TOTAL_TEXT
+            or len(existing) + len(chunks) > MAX_EXCERPTS):
+        raise Rejected("Case exceeds 120,000 extracted characters or 128 excerpts.")
+    for chunk in chunks:
+        chunk.metadata.update(info.model_dump(exclude_none=True, exclude={"path"}))
+        if info.origin == "measurement":
+            missing = [key for key in ("workload", "environment", "time_window", "units",
+                                       "percentile", "observed_at") if not getattr(info, key)]
+            if missing:
+                chunk.metadata["limitations"].append("Unknown measurement fields: " + ", ".join(missing))
+    return [chunk.to_evidence() for chunk in chunks]
 
 
 @router.post("/{case_id}/upload")
 async def upload_document(
-    case_id: str,
-    file: UploadFile = File(...),
+    case_id: str, file: UploadFile = File(...), metadata: str = Form("{}"),
+    preview: bool = False, version: int | None = None, snapshot: str | None = None,
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Ingests PDF, DOCX, TXT, or JSON file, chunks it, and appends extracted evidence to case.
-    """
-    c = await require_case(db, case_id)
-
-    content_bytes = await file.read()
-    chunks = DocumentParser.parse_file(content_bytes, file.filename or "uploaded_doc")
-
-    data = json.loads(c.data_json or "{}")
-    d_case = DecisionCase.model_validate(data)
-
-    new_evidence_items = [chunk.to_evidence() for chunk in chunks]
-    d_case.evidence.extend(new_evidence_items)
-
-    d_case.version = c.version + 1
-    snapshot = d_case.model_dump_json()
-    changed = await db.execute(
-        update(CaseDB).where(CaseDB.case_id == case_id, CaseDB.version == c.version,
-                             CaseDB.state != CaseState.ANALYZING.value)
-        .values(data_json=snapshot, version=d_case.version, state=CaseState.DRAFT.value)
-    )
-    if not changed.rowcount:
+    row = await require_case(db, case_id)
+    if row.state == "ANALYZING" or (version is not None and row.version != version):
         raise HTTPException(409, "Case changed or a trial is active. Refresh before uploading.")
-    db.add(CaseVersionDB(case_id=case_id, version=d_case.version, snapshot_json=snapshot,
-                         change_summary="Document uploaded"))
-    
-    # Audit log
-    audit = AuditLogDB(
-        case_id=case_id,
-        event_type="DOCUMENT_INGESTED",
-        actor="user",
-        details=json.dumps({"version": d_case.version, "filename": file.filename, "chunks_count": len(chunks)}),
-    )
-    db.add(audit)
-    await db.commit()
-
-    return {
-        "message": f"Successfully ingested {file.filename}",
-        "chunks_extracted": len(chunks),
-        "evidence_items_added": len(new_evidence_items),
-    }
+    case = read(row)
+    try:
+        info = SourceInfo.model_validate_json(metadata)
+        raw = await file.read(FILE_LIMIT + 1)
+        items = await run_in_threadpool(extract_selection, case, raw, file.filename or "", info)
+    except (Rejected, ValidationError) as exc:
+        reason = str(exc) if isinstance(exc, Rejected) else "Invalid source metadata."
+        db.add(AuditLogDB(case_id=case_id, event_type="SOURCE_EXCLUDED", actor=LOCAL_OWNER,
+                          details=json.dumps({"version": case.version, "reason": reason})))
+        await db.commit()
+        raise HTTPException(422, reason) from exc
+    digest = items[0].metadata["snapshot"]
+    if preview:
+        return {"version": case.version, "snapshot": digest, "excerpts": items,
+                "evidence_items_added": 0}
+    if snapshot and snapshot != digest:
+        raise HTTPException(409, "The source changed after preview.")
+    case.exclusions = []
+    case.evidence.extend(items)
+    case.intake_version = 2
+    case.confirmed = False
+    case.provider_scope = {}
+    case.included_evidence_ids = []
+    await save(db, case, "DOCUMENT_INGESTED", filename=file.filename, chunks_count=len(items),
+               source_id=items[0].metadata["source_id"], snapshot=digest)
+    return {"message": "Source added to draft. Confirm before trial.", "version": case.version,
+            "chunks_extracted": len(items), "evidence_items_added": len(items)}
