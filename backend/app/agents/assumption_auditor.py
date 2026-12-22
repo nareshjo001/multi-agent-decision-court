@@ -43,6 +43,17 @@ class AssumptionAuditorAgent:
         self.provider = provider
 
     async def audit_assumptions(self, case: DecisionCase) -> Tuple[AssumptionAuditBatchOutput, List[AgentFinding]]:
+        if case.confirmed and getattr(self.provider, "scope", {}).get("mode") == "DEMO":
+            findings = [AgentFinding(case_id=case.case_id, task_id=generate_id("TASK-AA"),
+                        agent="assumption_auditor", target_id=a.assumption_id, status="UNVERIFIED",
+                        reason="Validate independently: " + a.statement, confidence=0,
+                        metadata={"dependent_claims": a.dependent_claim_ids}) for a in case.assumptions]
+            if not findings:
+                findings.append(AgentFinding(case_id=case.case_id, task_id=generate_id("TASK-AA"),
+                                agent="assumption_auditor", target_id="DEC-" + case.case_id,
+                                status="UNVERIFIED", confidence=0, metadata={"is_explicit": False},
+                                reason="Check whether the measured workload represents actual traffic."))
+            return AssumptionAuditBatchOutput(), findings
         existing_assumptions_str = "\n".join([
             f"[{a.assumption_id}] Statement: {a.statement} (Explicit: {a.is_explicit}, Criticality: {a.criticality})"
             for a in case.assumptions

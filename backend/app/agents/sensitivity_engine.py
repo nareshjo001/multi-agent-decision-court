@@ -32,7 +32,7 @@ class SensitivityAnalysisOutput(BaseModel):
 
 SYSTEM_PROMPT = """You are the Sensitivity & What-If Analyst in the Multi-Agent Decision Court.
 Your responsibility:
-1. Conduct stress-testing and sensitivity analysis on the decision verdict.
+1. Suggest hypotheses only. No scenario has been executed or verified.
 2. Formulate realistic What-If scenarios:
    - What if a critical assumption fails?
    - What if costs or timeline exceed estimates by 50% or 100%?
@@ -74,6 +74,11 @@ class SensitivityEngine:
             schema=SensitivityAnalysisOutput,
         )
 
+        if case.confirmed and getattr(self.provider, "scope", {}).get("mode") == "DEMO":
+            result = SensitivityAnalysisOutput(scenarios=[WhatIfScenarioResult(
+                scenario_title="Suggested follow-up", condition_tested="What if the workload changes from "
+                + (case.workload or "the reviewed conditions") + "?", verdict_impact="NOT_TESTED",
+                rationale="No modified inputs were evaluated.")])
         findings = [
             AgentFinding(
                 case_id=case.case_id,

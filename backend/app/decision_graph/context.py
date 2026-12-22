@@ -2,7 +2,7 @@
 import json
 
 from app.config import settings
-from app.decision_graph.checks import LIMIT, FACT, quantity
+from app.decision_graph.checks import LIMIT, FACT, quantity, structure_only
 from app.evidence.doc_ingestion import DocumentChunk
 from app.rag.retrieval import BM25Retriever
 
@@ -123,12 +123,14 @@ class ContextSelector:
                 candidates.append((priority, ref, fragment, bool(link or exact)))
 
         pool, batches = [], []
-        differences = {k: set() for k in ("revision", "observed_at", "environment", "workload", "time_window")}
+        differences = {k: set() for k in (
+            "revision", "observed_at", "environment", "workload", "time_window", "methodology")}
         if self.case.workload:
             differences["workload"].add(self.case.workload.casefold())
         for _, ref, item, essential in sorted(candidates, key=lambda x: x[0]):
             m = item.metadata
-            fingerprint = (item.content.strip(), *(m.get(k) for k in (*differences, "units", "percentile")))
+            fingerprint = (item.content.strip(), m.get("origin"),
+                           structure_only(m), *(m.get(k) for k in (*differences, "units", "percentile")))
             if fingerprint in seen:
                 record["excluded"].append({**ref, "reason": "duplicate passage"})
                 continue

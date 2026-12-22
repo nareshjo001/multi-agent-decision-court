@@ -30,7 +30,8 @@ class Settings(BaseSettings):
     OPENAI_BASE_URL: Optional[str] = None
     
     # Execution & Cost Settings (Module 46 & 47)
-    MAX_DEBATE_ROUNDS: int = 3
+    MAX_DEBATE_ROUNDS: int = Field(3, ge=1, le=12)
+    MAX_PARALLEL_CHECKS: int = Field(3, ge=1, le=16)
     LLM_TIMEOUT_SECONDS: float = Field(60, gt=0)
     LLM_MAX_RETRIES: int = Field(3, ge=0, le=10)
     TEMPERATURE: float = Field(0.2, ge=0, le=2)

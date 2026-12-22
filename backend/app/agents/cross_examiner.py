@@ -36,6 +36,36 @@ Your responsibility:
 
 
 class CrossExaminationEngine:
+    @staticmethod
+    def examine_record(challenge, response, comparison, evidence, max_rounds):
+        """Each follow-up must introduce a previously unseen measurement."""
+        turns, seen = [], set()
+        remaining = list(evidence)
+        for number in range(1, max_rounds + 1):
+            # Hear at most one new passage per side before checking for repetition.
+            fresh = {}
+            for ref in remaining:
+                key = (ref["option"], ref["metric"], ref["value"], ref["revision"],
+                       ref["location"]["workload"], ref["location"]["environment"],
+                       ref["location"].get("methodology"), ref["location"].get("time_window"))
+                if key not in seen:
+                    fresh.setdefault(ref["meets"], (key, ref))
+            if turns and not fresh:
+                return turns, "no new evidence"
+            seen.update(k for k, _ in fresh.values())
+            additions = [f"{c['evidence_id']} line {c['location']['quote_line']}" for _, c in fresh.values()]
+            turns.append(CrossExaminationTurn(
+                round_number=number, target_claim_id=challenge.target_claim_id,
+                challenge=challenge.statement, defense_response=response.statement,
+                counter_challenge="Check " + ", ".join(additions) if additions else "Supply a comparable test.",
+                resolution_state=comparison.status.value,
+                unresolved_uncertainty=(comparison.resolution_rationale
+                                        if comparison.status.value == "UNRESOLVED" else None)))
+            if comparison.status.value.startswith("RESOLVED"):
+                return turns, "resolved by verified measurements"
+        return turns, "round limit"
+
+
     def __init__(self, provider: BaseLLMProvider, max_rounds: Optional[int] = None):
         self.provider = provider
         self.max_rounds = max_rounds or settings.MAX_DEBATE_ROUNDS

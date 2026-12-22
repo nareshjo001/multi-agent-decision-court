@@ -48,6 +48,17 @@ Your responsibility:
 
 
 class DefenseAgent:
+    @staticmethod
+    def answer(row, supporting, adverse):
+        facts = [f"{r['reason']} [{r['evidence_id']} line {r['location']['quote_line']}]" for r in supporting]
+        response = " ".join(facts) or "No verified measurement supports this target."
+        if adverse:
+            response += " Concede the adverse reading. A favorable result cannot erase it."
+        return Argument(side="DEFENSE", title="Response on " + row["label"],
+                        target_claim_id=row["target_id"], confidence=0, severity_or_strength=0,
+                        statement=response, supporting_evidence_ids=sorted({c["evidence_id"] for c in supporting}))
+
+
     def __init__(self, provider: BaseLLMProvider):
         self.provider = provider
 

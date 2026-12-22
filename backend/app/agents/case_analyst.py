@@ -38,6 +38,16 @@ class CaseAnalystAgent:
         self.provider = provider
 
     async def analyze(self, case: DecisionCase) -> Tuple[CaseAnalysisOutput, List[AgentFinding]]:
+        if case.confirmed:
+            # The engineer has already corrected this version. Never re-extract a replacement draft.
+            result = CaseAnalysisOutput(objective=case.problem, scope=case.proposed_decision,
+                                        missing_context=case.known_gaps, confidence=0,
+                                        atomic_claims=[{"id": c.claim_id, "statement": c.statement}
+                                                       for c in case.claims])
+            return result, [AgentFinding(case_id=case.case_id, task_id=generate_id("TASK-CA"),
+                            agent="case_analyst", target_id=case.case_id, status="CONFIRMED",
+                            reason=f"Reused {len(case.claims)} confirmed claims in version {case.version}.",
+                            confidence=0)]
         user_prompt = (
             f"Case Title: {case.title}\n"
             f"Problem: {case.problem}\n"

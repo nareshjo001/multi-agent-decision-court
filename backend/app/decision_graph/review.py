@@ -30,6 +30,7 @@ class GraphReview:
                 self.errors.append(f"Unresolved source for {claim.claim_id}. Confirm the selected excerpts.")
         self.findings = []
         self.calls = []
+        self.court = {}
         self.packets = {}
         if case.confirmed:
             selector = ContextSelector(case, graph, self.sources)
@@ -151,17 +152,20 @@ class GraphReview:
                 agent="evidence_investigator" if claims else "requirement_validator",
                 evidence_ids=list(dict.fromkeys(c.evidence_id for c in check.citations)),
                 requires_followup=status not in ("SATISFIED", "SUPPORTED"),
-                metadata={"run_id": self.run_id, "verified_check": row},
+                metadata={"run_id": self.run_id, "version": self.case.version, "verified_check": row},
             ))
 
     def state(self):
         return {"case_id": self.case.case_id, "version": self.case.version, "run_id": self.run_id,
-                "selection": self.selection, "calls": self.calls, "checks": self.rows, "errors": self.errors}
+                "selection": self.selection, "calls": self.calls, "checks": self.rows, "errors": self.errors, **self.court}
 
     def decide(self, verdict):
         if self.errors:
             raise ValueError("Incomplete review cannot be signed off")
         outcome = recommend(self.case, self.rows)
+        if self.court:
+            from app.orchestration.options import apply_tradeoffs
+            apply_tradeoffs(self, outcome)
         verdict.review = {**self.state(), **outcome, "proposed_verdict": verdict.verdict.value}
         verdict.verdict = VerdictStatus(outcome["outcome"])
         verdict.summary_verdict_rationale = outcome["reason"]
@@ -179,7 +183,8 @@ class GraphReview:
 
     def record_recommendation(self, outcome):
         node = "REC-" + self.run_id
-        properties = {k: v for k, v in outcome.items() if k not in {"calls", "selection", "checks"}}
+        properties = {k: v for k, v in outcome.items()
+                      if k not in {"calls", "selection", "checks"} and k not in self.court}
         self.graph.add_node(node, outcome["label"], NodeType.RECOMMENDATION, properties)
         self.graph.add_edge(node, self.proposal, EdgeType.DERIVED_FROM)
         for finding in self.findings:
@@ -194,8 +199,8 @@ def comparable(refs):
     # Different benchmark environments or sampling windows do not establish an improvement.
     if not refs or refs[0]["metric"] in {"cost", "monthly cost", "operational steps"}:
         return True
-    return len({(r["location"]["environment"], r["location"]["time_window"])
-                for r in refs}) == 1
+    fields = ("environment", "time_window", "methodology")
+    return len({tuple(r["location"].get(k) for k in fields) for r in refs}) == 1
 
 
 def comparison(rows, option):
@@ -208,13 +213,16 @@ def comparison(rows, option):
         if not comparable(alt + proposed):
             return False
         if alt[0]["metric"] == "operational steps":
-            fewer = max(Decimal(r["value"]) for r in alt) < min(Decimal(r["value"]) for r in proposed)
+            if max(Decimal(r["value"]) for r in alt) >= min(Decimal(r["value"]) for r in proposed):
+                return False
+            fewer = True
         elif row["hard"] and any(not r["meets"] for r in proposed):
             return False
     return fewer
 
 
 def recommend(case, rows):
+    rows = sorted(rows, key=lambda r: (not r["hard"], not r["conflict"], r["target_id"]))
     hard_fail = [r for r in rows if r["hard"] and r["status"] == "UNSATISFIED"]
     missing = [r for r in rows if (r["hard"] or r["kind"] == "claim")
                and r["status"] not in ("SUPPORTED", "SATISFIED", "UNSATISFIED")]
@@ -231,10 +239,10 @@ def recommend(case, rows):
                    for r in rows):
             target_gap = "Link the stated target to a matching claim or hard requirement: " + case.target_metric
             unknown.append(target_gap)
-    alternatives = [a.title for a in case.alternatives]
-    simpler = next((name for name in alternatives if name.casefold() not in ("proposal", "current")
+    alternatives = sorted((a.title for a in case.alternatives), key=str.casefold)
+    simpler = next((name for name in ["Current", *alternatives] if name.casefold() != "proposal"
                     and comparison(rows, name)), None)
-    benefit = any(r["kind"] == "claim" and readings(r, "Current")
+    benefit = any((r["kind"] == "claim" or r["hard"]) and readings(r, "Current")
                   and comparable(readings(r, "Current") + readings(r, "Proposal"))
                   and all(not c["meets"] for c in readings(r, "Current")) for r in rows)
     bounded_effort = any(r["status"] in ("SATISFIED", "SUPPORTED")

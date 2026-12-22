@@ -62,6 +62,7 @@ class SourceInfo(BaseModel):
     units: str | None = None
     percentile: str | None = None
     observed_at: str | None = None
+    methodology: str | None = None
 
 
 LABELS = {

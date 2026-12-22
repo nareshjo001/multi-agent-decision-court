@@ -38,6 +38,32 @@ class CaseMemory(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
+    def check_opinions(self, role, findings, targets, claims, proposal, decision):
+        """Admit only this run's advisory notes. Never overwrite verified facts with model output."""
+        result = []
+        for finding in findings:
+            meta = finding.metadata
+            if (finding.case_id != self.case_id or finding.agent != role or finding.evidence_ids
+                    or any(meta.get(k, v) != v for k, v in self.metadata.items())
+                    or finding.status == "ERROR"):
+                raise ValueError("Out-of-scope opinion")
+            references = set(meta.get("dependent_claims", []))
+            for flaw in meta.get("flaws", []):
+                references.update(flaw.get("affected_claims", []))
+            if references - set(claims):
+                raise ValueError("Unknown claim reference")
+            target = finding.target_id
+            if role == "logic_analyst" and target == decision:
+                target = proposal
+            elif target not in targets:
+                if role != "assumption_auditor" or meta.get("is_explicit") is not False:
+                    raise ValueError("Unknown opinion target")
+                # An inferred dependency is a suggestion on the proposal, never a new verified ID.
+                target = proposal
+            result.append((target, finding.reason))
+        return sorted(set(result))
+
+
 class SessionMemory(BaseModel):
     session_id: str
     case_id: str

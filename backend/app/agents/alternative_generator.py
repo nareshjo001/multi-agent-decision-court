@@ -7,6 +7,7 @@ Explores credible counter-options and evaluates comparative trade-offs against r
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
+from app.decision_graph.review import readings
 from app.schemas.entities import DecisionCase, Alternative, AgentFinding, generate_id
 from app.services.llm_provider import BaseLLMProvider, LLMMessage, execute_structured_prompt
 
@@ -52,6 +53,48 @@ Your responsibility:
 
 
 class AlternativeGeneratorAgent:
+    @staticmethod
+    def compare_options(review, profile):
+        case, rows = review.case, review.rows
+        baseline = case.current_system or "Existing implementation"
+        names = ["Current", *sorted({a.title for a in case.alternatives}, key=str.casefold), "Proposal"]
+        if not case.alternatives:
+            change = {"Delivery and replay": "Persist pending jobs in the existing store",
+                      "Cache and invalidation": "Tune the existing query or index"}.get(
+                          profile[0] if profile else "", "Tune the existing configuration")
+            names.insert(1, change + " (untested)")
+        result = []
+        for name in names:
+            current, proposal = name == "Current", name == "Proposal"
+            title = baseline if current else case.proposed_decision if proposal else name
+            changes, maintenance, failure, rollback = (profile if proposal else None) or (
+                "Existing components" if current else "Verify component changes for " + title,
+                "Maintain existing deployment." if current else "Check upgrade and support effort for " + title,
+                "Current symptom may persist." if current else "Check regressions against the confirmed workload.",
+                "Retain the current deployment." if current else "Restore the previous version and replay the test.")
+            unmet, benefits, sources, effort = [], [], [], []
+            for row in rows:
+                refs = readings(row, name)
+                sources.extend(c["evidence_id"] for c in refs)
+                if not refs:
+                    unmet.append(row["label"] + " unmeasured")
+                elif not all(c["meets"] for c in refs):
+                    unmet.append(row["label"] + " missed or disputed")
+                else:
+                    benefits.append(row["label"])
+                effort.extend(c["reason"] for c in refs if c["metric"] in {"cost", "monthly cost", "operational steps"})
+            effort = list(dict.fromkeys(effort))
+            if not any("cost" in fact for fact in effort):
+                effort.append("Monetary cost unmeasured. Include hosting and support.")
+            test = ("Restart with pending work and count recovered items" if any(
+                "restart survival" in r["label"].casefold() for r in rows) else
+                "Replay the smallest representative workload and measure " + (unmet or benefits or [case.problem])[0])
+            result.append(dict(option=name, title=title, need=case.problem, components=changes, unmet=unmet,
+                               benefits=benefits, evidence_ids=sorted(set(sources)), maintenance=maintenance,
+                               cost=effort or ["Operating cost and effort unmeasured."], failure=failure,
+                               reversal=rollback, test=test + " for " + title + "."))
+        return result
+
     def __init__(self, provider: BaseLLMProvider):
         self.provider = provider
 

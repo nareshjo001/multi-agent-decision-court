@@ -51,7 +51,7 @@ async def claim(db: AsyncSession, case_id: str, key: str | None):
             run_id=generate_id("RUN"), request_key=key, status="RUNNING",
             input_json=case.data_json, config_json=settings.model_dump_json(include={
                 "LLM_PROVIDER", "LLM_MODEL", "FALLBACK_LLM_MODEL", "LLM_TIMEOUT_SECONDS",
-                "MAX_DEBATE_ROUNDS", "TEMPERATURE", "LLM_MAX_RETRIES", "APP_VERSION",
+                "MAX_DEBATE_ROUNDS", "MAX_PARALLEL_CHECKS", "TEMPERATURE", "LLM_MAX_RETRIES", "APP_VERSION",
                 "LLM_ALLOW_FALLBACK", "LLM_CONTEXT_TOKENS", "LLM_OUTPUT_TOKENS",
                 "LLM_RUN_TOKEN_LIMIT", "LLM_RUN_COST_LIMIT_USD", "LLM_USD_PER_MILLION_TOKENS",
             }),

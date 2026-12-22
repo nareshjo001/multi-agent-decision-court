@@ -5,6 +5,7 @@ Identifies operational, technical, financial, compliance, security, and executio
 avoiding false precision and linking risks to affected claims.
 """
 
+import re
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field, field_validator
 
@@ -52,6 +53,25 @@ Your responsibility:
 
 
 class RiskAnalystAgent:
+    @staticmethod
+    def exposure(case):
+        """Classify proposed changes for routing only. No confidence or complexity score."""
+        text = case.proposed_decision.casefold()
+        if re.search(r"\b(queue|broker|kafka|rabbitmq|outbox|worker|durable|stream)\b", text):
+            return ("Delivery and replay", "Monitor backlog, retries and retention.",
+                    "Look for lost or duplicate work after a restart.",
+                    "Drain pending work and replay safely before switching back.")
+        if re.search(r"\b(cache|redis|memcached|cdn|caching)\b", text):
+            return ("Cache and invalidation", "Monitor memory, expiry and hit rate.",
+                    "Check for stale reads and origin overload on a cold start.",
+                    "Bypass the cache and compare against the origin.")
+        if re.search(r"\b(migrat\w*|distributed|cluster|replica\w*|shard\w*|microservices?|deployment|"
+                     r"database|dependency|service|production|failover|kubernetes|external|restart)\b", text):
+            return ("Service or storage change", "Track compatibility, upgrades and recovery.",
+                    "Test partial failure and loss of state during cutover.",
+                    "Rehearse reverting traffic and restoring compatible state.")
+        return None
+
     def __init__(self, provider: BaseLLMProvider):
         self.provider = provider
 

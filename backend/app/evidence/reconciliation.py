@@ -42,6 +42,32 @@ Your responsibility:
 
 
 class EvidenceReconciliationEngine:
+    @staticmethod
+    def compare_sources(row, sources, flags):
+        # Different scopes and unsupported consensus never cancel a contrary observation.
+        sources = sorted(sources, key=lambda s: s.evidence_id)
+
+        def details(*fields):
+            return " | ".join(s.evidence_id + " " + ", ".join(
+                f"{name}={s.metadata.get(name) or 'unknown'}" for name in fields)
+                for s in sources) or "No selected source."
+
+        adverse = any(not c["meets"] and c["option"] == "Proposal" for c in row["citations"])
+        if row["conflict"] or row["gaps"] or row["status"] == "UNKNOWN":
+            status = ReconciliationStatus.UNRESOLVED
+            reason = row["label"] + " remains unresolved. Repeat under matching conditions."
+        else:
+            status = ReconciliationStatus.RESOLVED_AGAINST if adverse else ReconciliationStatus.RESOLVED_FOR
+            reason = "The verified readings agree on this target within the measured scope."
+        return ReconciledEvidenceItem(
+            topic_or_claim_id=row["target_id"], status=status, resolution_rationale=reason,
+            conflicting_evidence_ids=[s.evidence_id for s in sources] if status == ReconciliationStatus.UNRESOLVED else [],
+            authority_comparison=details("origin", "revision") + ". Provenance alone does not establish truth.",
+            date_comparison=details("observed_at"),
+            applicability_comparison=details("workload", "environment", "methodology", "time_window",
+                                             "units", "percentile") + " " + " ".join(flags))
+
+
     def __init__(self, provider: BaseLLMProvider):
         self.provider = provider
 

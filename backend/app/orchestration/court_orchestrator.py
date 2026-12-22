@@ -110,13 +110,16 @@ class CourtOrchestrator:
     async def execute_court_session(self, case: DecisionCase, run_id: str | None = None) -> CourtExecutionResult:
         # Build initial Decision Graph
         graph = DecisionGraph.from_case(case)
-        if case.intake_version and not run_id:
+        if (case.intake_version or case.confirmed) and not run_id:
             run_id = generate_id("RUN")
         review = GraphReview(case, run_id, graph) if run_id else None
         self.review = review
 
         budget = RunBudget(review.calls if review else [])
         try:
+            if review and case.confirmed:
+                from app.orchestration.routing import ReviewPlan
+                return await ReviewPlan(review, self.provider, budget).execute(self._emit_event)
             if review and review.errors:
                 raise IncompleteCourt(review.errors[0], [], review)
             return await self._execute(case, graph, review, run_id, budget)

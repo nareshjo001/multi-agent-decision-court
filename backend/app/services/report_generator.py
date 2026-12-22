@@ -253,6 +253,40 @@ def draft_adr(case, verdict):
     if case.exclusions:
         lines.append("Excluded material cannot substantiate this decision.")
         lines.extend("- " + item for item in case.exclusions)
+    if review.get("tasks"):
+        lines.append("## Review plan")
+        for role, task in review["tasks"].items():
+            level = "required" if task["required"] else "optional"
+            lines.append(f"- {role} · {level} · {task['status']} · {task['reason']} {task['effect']}")
+            lines.append("  - Targets " + ", ".join(task["targets"]) + " · Prerequisites "
+                         + (", ".join(task["requires"]) or "none"))
+        lines.append("## Cost and complexity")
+        for item in review["options"]:
+            lines.extend([f"### {item['option']} — {item['title']}", "Need — " + item["need"],
+                          "Meets — " + (", ".join(item["benefits"]) or "No demonstrated benefit"),
+                          "Still needed — " + (", ".join(item["unmet"]) or "No measured gap"),
+                          "Evidence — " + (", ".join(item["evidence_ids"]) or "Missing"),
+                          "Operating assumptions — " + " ".join(item["cost"]),
+                          "Components — " + item["components"], "Maintenance — " + item["maintenance"],
+                          "Failure to test — " + item["failure"], "Reversal — " + item["reversal"],
+                          "Smallest test — " + item["test"]])
+        lines.append("## Contested evidence")
+        if not review["disputes"]:
+            lines.append("No material dispute required cross-examination.")
+        for issue in review["disputes"]:
+            record = issue["reconciliation"]
+            lines.extend([f"### {issue['label']} · {issue['target_id']}",
+                          "Prosecution — " + issue["objection"], "Defense — " + issue["response"],
+                          "Concession — " + issue["concession"],
+                          "Provenance — " + record["authority_comparison"],
+                          "Dates — " + record["date_comparison"],
+                          "Applicability — " + record["applicability_comparison"],
+                          f"{record['status']} · {record['resolution_rationale']}",
+                          f"Rounds {issue['rounds']} · Stopped because of {issue['stop']}"])
+        if review["opinions"] or review["suggestions"]:
+            lines.append("## Unverified opinions and suggested tests")
+            lines.extend(f"- {o['role']} · {o['target']} · {o['text']}" for o in review["opinions"])
+            lines.extend("- Suggested only, not tested — " + q for q in review["suggestions"])
     lines.append("## Evidence selection")
     for target, record in review["selection"].items():
         if "included" not in record:

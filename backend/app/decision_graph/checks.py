@@ -1,4 +1,5 @@
 """Small, reproducible checks for explicit measurements in the local demonstration."""
+from datetime import date
 from decimal import Decimal
 import operator
 import re
@@ -35,8 +36,8 @@ class Check(BaseModel):
 
 # Only complete, unit-compatible statements can establish a numeric result.
 # Other text remains visible as a gap, never accepted by keyword overlap.
-METRIC = r"(?P<metric>(?:monthly )?(?:cost|budget|spend)|(?:p\d{2,3} )?latency|throughput|operational steps)"
-NUMBER = r"(?P<currency>\$?)\s*(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>ms|s|usd|rps|requests/sec|steps)?"
+METRIC = r"(?P<metric>(?:monthly )?(?:cost|budget|spend)|(?:p\d{2,3} )?latency|throughput|operational steps|restart survival)"
+NUMBER = r"(?P<currency>\$?)\s*(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>ms|s|usd|rps|requests/sec|steps|%)?"
 LIMIT = re.compile(
     r"(?:the )?" + METRIC + r"\s*(?:must be |must stay |is )?"
     r"(?P<op><=|>=|<|>|≤|≥|at most|at least|under|below|above|no more than|cap(?: of)?|limit(?: of)?|maximum)"
@@ -62,16 +63,32 @@ def quantity(match):
     if key == "operational steps" and unit not in ("", "steps"):
         return None
     amount = Decimal(match["number"])
+    if key == "restart survival" and (unit != "%" or amount > 100):
+        return None
     if unit == "s":
         amount *= 1000
         unit = "ms"
     return key, unit, amount
 
 
+def dated_observation(value):
+    try:
+        date.fromisoformat(str(value).split("T", 1)[0])
+        return True
+    except ValueError:
+        return False
+
+
+def structure_only(meta):
+    return (meta.get("path") or "").lower().endswith((
+            ".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".java", ".sql", ".yaml", ".yml",
+            ".properties", ".toml", ".cs", ".rs", ".php", ".rb", ".json", ".tf", ".xml"))
+
+
 def location(item: Evidence):
     return {key: item.metadata.get(key) for key in
             ("path", "line_start", "line_end", "page", "section", "workload", "environment",
-             "time_window", "percentile", "units", "observed_at")}
+             "time_window", "percentile", "units", "observed_at", "origin", "methodology")}
 
 
 def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) -> Check:
@@ -100,7 +117,18 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
             measure = quantity(fact) if fact else None
             if not option or not measure or measure[:2] != (metric, unit):
                 continue
+            if structure_only(meta):
+                check.gaps.append(f"{item.evidence_id} shows structure only. Supply a measured {metric} result.")
+                continue
             workload = meta.get("workload")
+            if metric == "restart survival":
+                if (meta.get("origin") != "measurement" or meta.get("units") != "%"
+                        or not case.workload or not workload or workload.casefold() != case.workload.casefold()
+                        or not dated_observation(meta.get("observed_at"))
+                        or not all(str(meta.get(k) or "").strip() for k in ("environment", "time_window"))):
+                    check.gaps.append(f"{item.evidence_id} needs a dated restart test, matching workload, "
+                                      "environment, observation window and % units.")
+                    continue
             if "latency" in metric or metric == "throughput":
                 percentile = metric.split()[0] if metric.startswith("p") else None
                 if (not case.workload or not workload or workload.casefold() != case.workload.casefold()

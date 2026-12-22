@@ -39,6 +39,12 @@ class TheoryAnalystAgent:
         self.provider = provider
 
     async def analyze_theories(self, case: DecisionCase) -> Tuple[TheoryBatchOutput, List[AgentFinding]]:
+        if case.confirmed and getattr(self.provider, "scope", {}).get("mode") == "DEMO":
+            return TheoryBatchOutput(summary="Check scaling assumptions."), [AgentFinding(
+                case_id=case.case_id, task_id=generate_id("TASK-TA"), agent="theory_analyst",
+                target_id=t.theory_id, status="UNVERIFIED", confidence=0,
+                reason="Test the limits of " + t.name + " under increasing load. Preconditions: "
+                       + (", ".join(t.preconditions) or "unspecified")) for t in case.theories]
         if not case.theories:
             output = TheoryBatchOutput(
                 evaluations=[],

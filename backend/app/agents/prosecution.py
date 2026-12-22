@@ -43,6 +43,15 @@ Your responsibility:
 
 
 class ProsecutionAgent:
+    @staticmethod
+    def challenge(row, references, options):
+        facts = [f"{r['reason']} [{r['evidence_id']} line {r['location']['quote_line']}]" for r in references]
+        objection = (" ".join(facts) if facts else " ".join(row["gaps"]) or options[-1]["failure"])
+        return Argument(side="PROSECUTION", title="Challenge to " + row["label"],
+                        target_claim_id=row["target_id"], confidence=0, severity_or_strength=0,
+                        statement=objection, supporting_evidence_ids=sorted({c["evidence_id"] for c in references}))
+
+
     def __init__(self, provider: BaseLLMProvider):
         self.provider = provider
 

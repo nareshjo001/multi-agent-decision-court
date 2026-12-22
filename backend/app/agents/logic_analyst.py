@@ -45,6 +45,11 @@ class LogicAnalystAgent:
         self.provider = provider
 
     async def analyze_logic(self, case: DecisionCase) -> Tuple[LogicAnalysisOutput, List[AgentFinding]]:
+        if case.confirmed and getattr(self.provider, "scope", {}).get("mode") == "DEMO":
+            text = "Isolate the proposed change and compare against an unchanged control."
+            return LogicAnalysisOutput(summary=text), [AgentFinding(
+                case_id=case.case_id, task_id=generate_id("TASK-LA"), agent="logic_analyst",
+                target_id=case.proposed_decision, status="UNVERIFIED", reason=text, confidence=0)]
         claims_text = "\n".join([f"[{c.claim_id}] {c.statement}" for c in case.claims])
         assumptions_text = "\n".join([f"[{a.assumption_id}] {a.statement}" for a in case.assumptions])
         
