@@ -32,11 +32,12 @@ class Check(BaseModel):
     target_id: str
     citations: list[Citation] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
+    rejected_options: list[str] = Field(default_factory=list)
 
 
 # Only complete, unit-compatible statements can establish a numeric result.
 # Other text remains visible as a gap, never accepted by keyword overlap.
-METRIC = r"(?P<metric>(?:monthly )?(?:cost|budget|spend)|(?:p\d{2,3} )?latency|throughput|operational steps|restart survival)"
+METRIC = r"(?P<metric>(?:monthly )?(?:cost|budget|spend)|(?:p\d{2,3} )?latency|staleness|throughput|operational steps|restart survival)"
 NUMBER = r"(?P<currency>\$?)\s*(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>ms|s|usd|rps|requests/sec|steps|%)?"
 LIMIT = re.compile(
     r"(?:the )?" + METRIC + r"\s*(?:must be |must stay |is )?"
@@ -54,7 +55,7 @@ def quantity(match):
         if unit not in ("", "usd"):
             return None
         unit = "usd"
-    if "latency" in key and unit not in ("ms", "s"):
+    if ("latency" in key or key == "staleness") and unit not in ("ms", "s"):
         return None
     if key == "throughput" and unit != "rps":
         return None
@@ -117,7 +118,9 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
             measure = quantity(fact) if fact else None
             if not option or not measure or measure[:2] != (metric, unit):
                 continue
+            # Track rejected measurements separately from gaps in the proposal.
             if structure_only(meta):
+                check.rejected_options.append(option)
                 check.gaps.append(f"{item.evidence_id} shows structure only. Supply a measured {metric} result.")
                 continue
             workload = meta.get("workload")
@@ -126,19 +129,32 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                         or not case.workload or not workload or workload.casefold() != case.workload.casefold()
                         or not dated_observation(meta.get("observed_at"))
                         or not all(str(meta.get(k) or "").strip() for k in ("environment", "time_window"))):
+                    check.rejected_options.append(option)
                     check.gaps.append(f"{item.evidence_id} needs a dated restart test, matching workload, "
                                       "environment, observation window and % units.")
                     continue
-            if "latency" in metric or metric == "throughput":
+            if metric == "staleness" and (
+                    meta.get("origin") != "measurement" or not dated_observation(meta.get("observed_at"))
+                    or not all(str(meta.get(k) or "").strip() for k in ("environment", "time_window", "methodology"))):
+                check.rejected_options.append(option)
+                check.gaps.append(f"{item.evidence_id} needs a dated freshness measurement with environment, "
+                                  "test method and observation window.")
+                continue
+            if "latency" in metric or metric in {"throughput", "staleness"}:
                 percentile = metric.split()[0] if metric.startswith("p") else None
                 if (not case.workload or not workload or workload.casefold() != case.workload.casefold()
                         or (meta.get("percentile") or "").lower() != (percentile or "")
                         or (meta.get("units") or "").lower().replace("requests/sec", "rps") != fact["unit"].lower().replace("requests/sec", "rps")):
-                    check.gaps.append(f"{item.evidence_id} lacks a matching workload, units or percentile.")
+                    prefix = "" if option == "Proposal" else option + " — "
+                    check.rejected_options.append(option)
+                    check.gaps.append(
+                        f"{prefix}{item.evidence_id} lacks a matching workload, units or percentile. "
+                        f"Excluded {metric} reading of {fact['number']} {fact['unit']} at {workload or 'unknown load'}.")
                     continue
             if (not meta.get("source_id") or not meta.get("snapshot") or not meta.get("path")
                     or not meta.get("line_start") or not meta.get("line_end")
                     or meta["line_start"] + offset > meta["line_end"]):
+                check.rejected_options.append(option)
                 check.gaps.append(f"{item.evidence_id} needs a reviewed source snapshot.")
                 continue
             measured = measure[2]

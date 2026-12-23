@@ -63,6 +63,7 @@ class GraphReview:
             parts = [assess(self.case, self.run_id, target, [e.model_copy(deep=True) for e in batch])
                      for batch in batches]
             merged = parts[0].model_copy(deep=True)
+            merged.rejected_options = [name for part in parts for name in part.rejected_options]
             merged.citations = [c for part in parts for c in part.citations]
             has_proposal = any(c.option == "Proposal" for c in merged.citations)
             gaps = dict.fromkeys(g for part in parts for g in part.gaps)
@@ -207,8 +208,43 @@ def comparable(refs):
     return len({tuple(r["location"].get(k) for k in fields) for r in refs}) == 1
 
 
+def independent_alternative(rows, option):
+    """A measured alternative can solve a baseline problem even if the proposal is untested."""
+    if option in {"Current", "Proposal"} or all(readings(row, "Proposal") for row in rows):
+        return False
+    matched, fewer, control_failed = [], False, False
+    for row in rows:
+        alt, proposal = readings(row, option), readings(row, "Proposal")
+        if not alt or not all(c["meets"] for c in alt) or row["conflict"]:
+            return False
+        metric = alt[0]["metric"]
+        if not proposal and "latency" not in metric and metric != "staleness":
+            return False
+        if proposal and (row["gaps"] or not all(c["meets"] for c in proposal)):
+            return False
+        if set(row.get("rejected_options", [])) - {"Proposal"}:
+            return False
+        if metric == "operational steps":
+            fewer = max(Decimal(c["value"]) for c in alt) < min(Decimal(c["value"]) for c in proposal)
+            if not fewer:
+                return False
+        elif "latency" in metric or metric == "staleness":
+            current = readings(row, "Current")
+            matched.extend(alt + current + proposal)
+            if row["hard"] and current and all(not c["meets"] for c in current):
+                control_failed = True
+        elif not comparable(alt + proposal):
+            return False
+    return (fewer and control_failed and comparable(matched)
+            and all(c["location"]["origin"] == "measurement" and
+                    all(c["location"].get(k) for k in ("environment", "time_window", "methodology"))
+                    for c in matched))
+
+
 def comparison(rows, option):
     """A simpler option must meet every target and reduce measured operating steps."""
+    if any(not readings(row, "Proposal") for row in rows):
+        return independent_alternative(rows, option)
     fewer = False
     for row in rows:
         alt, proposed = readings(row, option), readings(row, "Proposal")
@@ -264,15 +300,29 @@ def recommend(case, rows):
         objection = reason = blocker["label"] + " — " + blocker["reason"]
         action = "Change the design or choose an option that meets " + blocker["label"] + "."
         reversal = "Reconsider after a comparable retest meets every hard limit."
-    elif missing or not case.claims or case.known_gaps or target_gap:
+    elif (missing and not simpler) or not case.claims or case.known_gaps or target_gap:
         status, label, justification = "INSUFFICIENT_EVIDENCE", "Insufficient evidence", "INSUFFICIENT"
-        reason = (missing[0]["label"] + " — " + missing[0]["reason"]) if missing else unknown[-1]
+        # Prioritize an unresolved measured target over incidental generated ID ordering.
+        latency = next((r for r in missing if r["hard"] and "latency" in r["label"].casefold()), None)
+        primary = latency or (missing[0] if missing else None)
+        reason = (primary["label"] + " — " + primary["reason"]) if primary else unknown[-1]
+        action = "Verify " + (primary["label"] if primary else unknown[-1]) + " with a linked, comparable result."
+        if latency:
+            for option in alternatives:
+                misses = [c["reason"] for c in readings(latency, option) if not c["meets"]]
+                if misses:
+                    reason += " " + " ".join(misses)
+            load = case.workload or "the target workload"
+            action = f"Run a matched test of the proposal at {load} against {latency['label']}."
         objection = reason
-        action = "Verify " + (missing[0]["label"] if missing else unknown[-1]) + " with a linked, comparable result."
+        if any("staleness" in r["label"].casefold() for r in missing):
+            action += " Document the freshness design and measure staleness on the same workload."
         reversal = "Reassess after the decisive gaps and conflicting readings are resolved."
     elif simpler:
         status, label, justification = "SIMPLER_ALTERNATIVE", "Simpler alternative available", "PARTIAL"
         objection = reason = simpler + " meets the same targets with fewer measured operational steps."
+        if missing:
+            reason += " The proposal still needs comparable measurements."
         action = "Reproduce the comparison for " + simpler + " on the target workload."
         reversal = "Favor the proposal if the simpler option misses a required target or introduces a decisive disadvantage."
     elif not benefit:

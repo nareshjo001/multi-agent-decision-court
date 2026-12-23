@@ -1,5 +1,5 @@
 """Compare verified option readings. Suggestions and maintenance risks are never extra votes."""
-from app.decision_graph.review import comparable, comparison, readings
+from app.decision_graph.review import comparable, comparison, readings, independent_alternative
 
 
 def apply_tradeoffs(review, outcome):
@@ -14,8 +14,11 @@ def apply_tradeoffs(review, outcome):
     if outcome["outcome"] not in {"JUSTIFIED", "CONDITIONALLY_JUSTIFIED", "SIMPLER_ALTERNATIVE"}:
         return
     gaps = list(court["critical_gaps"])
-    gaps.extend("Resolve the conflicting scope for " + r["label"] + " before approval."
-                for r in review.rows if (r["hard"] or r["kind"] == "claim") and r["gaps"])
+    independent = (outcome["outcome"] == "SIMPLER_ALTERNATIVE"
+                   and any(independent_alternative(review.rows, alt.title) for alt in review.case.alternatives))
+    if not independent:
+        gaps.extend("Resolve the conflicting scope for " + r["label"] + " before approval."
+                    for r in review.rows if (r["hard"] or r["kind"] == "claim") and r["gaps"])
     if outcome["outcome"] != "SIMPLER_ALTERNATIVE" and court["material"]:
         for alt in sorted(review.case.alternatives, key=lambda a: a.title.casefold()):
             # Rule out a named simpler choice only with comparable contrary evidence

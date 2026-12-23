@@ -60,7 +60,7 @@ def find_downstream_affected_nodes(graph: DecisionGraph, changed_node_ids: List[
 
 
 # Bump these when the deterministic rules or prompt templates change.
-POLICY_VERSION = "measurement-and-tradeoffs-1"
+POLICY_VERSION = "measurement-and-tradeoffs-2"
 PROMPT_VERSION = "technical-review-1"
 
 
@@ -109,7 +109,7 @@ def dependencies(review, provider):
         edges["options"].append(key)
         text = target.statement if key in review.claims else target.description
         match = LIMIT.fullmatch(text.strip())
-        if not match or any(m in match["metric"].lower() for m in ("latency", "throughput", "restart")):
+        if not match or any(m in match["metric"].lower() for m in ("latency", "staleness", "throughput", "restart")):
             edges["workload"].append(key)
         edges[key].extend(["comparisons", "disputes"])
     edges.update(comparisons=["policy"], disputes=["policy"], policy=["export"])

@@ -1,292 +1,92 @@
-# ⚖️ Multi-Agent Decision Court (MADC)
+# Multi-Agent Decision Court
 
-<div align="center">
+A local technical decision reviewer for developers and architects. Try a question such as “Do we need Redis for search?” Enter the current problem, proposal, constraints and alternatives, approve specific excerpts, then inspect what the evidence supports. A saved recommendation is a draft for a human reviewer.
 
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.110.0-009688.svg?style=flat&logo=FastAPI&logoColor=white)](https://fastapi.tiangolo.com)
-[![React](https://img.shields.io/badge/React-18.3.1-61DAFB.svg?style=flat&logo=React&logoColor=black)](https://reactjs.org/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.5.3-3178C6.svg?style=flat&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Vite](https://img.shields.io/badge/Vite-5.4.2-646CFF.svg?style=flat&logo=vite&logoColor=white)](https://vitejs.dev/)
-[![Tailwind CSS](https://img.shields.io/badge/TailwindCSS-3.4.1-38B2AC.svg?style=flat&logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
-[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg?style=flat&logo=python&logoColor=white)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+**Use synthetic, non-sensitive data on one machine with one backend worker.** The demo uses a local identity. Anyone with access to its API can act as that reviewer. Keep both services on loopback. A browser origin check and local audit log provide no tenant isolation or tamper-proof record.
 
-**An Autonomous Multi-Agent Judicial Reasoning & Decision Stress-Testing Platform**
+## Fresh setup on Windows
 
-*Adversarial Debate • Probabilistic Evidence Reconciliation • Logical Fallacy Detection • Calibrated Adjudication • What-If Stress Testing*
+Tested with Python 3.12.10, Node.js 24.18.0, npm 11.16.0 and Microsoft Edge. Direct Python dependencies are pinned in [backend/requirements.txt](backend/requirements.txt). The [npm lockfile](frontend/package-lock.json) records frontend versions, including the Playwright development dependency. Use a clean checkout. The first installation needs package access or a populated package cache.
 
-</div>
+In PowerShell at the repository root, run the following.
 
----
+~~~powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+.\.venv\Scripts\python.exe -m pip check
+Set-Location frontend
+npm ci
+Set-Location ..
+~~~
 
-## 📖 Executive Summary
+### Verify the installation
 
-The **Multi-Agent Decision Court (MADC)** is an enterprise-grade AI deliberation platform designed to evaluate complex, high-stakes strategic and technical decisions. Rather than relying on naive single-prompt LLM responses or unconstrained majority voting, MADC deploys **11 specialized autonomous agents** structured like an adversarial judicial tribunal.
+Use a fresh shell at the repository root with no database or provider overrides. Stop any other local servers on ports 5173 and 8000 before the browser test.
 
-The system decomposes unstructured business memos and technical proposals into a typed **Decision Graph**, subjects proposals to adversarial cross-examination, audits hidden premises, identifies logical fallacies, reconciles conflicting benchmark data, and delivers a rigorous, calibrated judicial verdict backed by sensitivity analysis and human-in-the-loop governance.
+~~~powershell
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m pytest -q -s backend/tests/test_local_evaluation.py
+$env:COURT_PYTHON = (Resolve-Path .\.venv\Scripts\python.exe).Path
+Set-Location frontend
+npm run build
+npm test
+~~~
 
----
+Pytest sets the mock provider and an in-memory database before loading the application, blocks external HTTP transports and refuses conflicting settings. Storage and recovery tests use disposable files. The second command prints per-case measurements, including failures, roles, estimates and timings. It reruns a subset of the first command. The build runs TypeScript and produces a Vite bundle. The browser test launches its own temporary SQLite worker and Vite server, runs two synthetic reviews, tests a tighter limit, restarts the worker and checks the saved records. It defaults to installed Edge. Set COURT_BROWSER to chrome to select installed Chrome instead.
 
-## 🏛️ System Architecture
+### Run interactively
 
-```mermaid
-flowchart TD
-    User([👤 User / Decision Maker]) -->|Submit Proposal / Context| Decomp[1. NLP Case Decomposer]
-    Decomp -->|Extracts Claims, Assumptions, Risks| Graph[(📊 Decision Graph & Memory)]
-    
-    subgraph Phase 1: Specialized Analytical Audit
-        Graph --> CA[🔍 Case Analyst]
-        Graph --> EI[📁 Evidence Investigator]
-        Graph --> AA[🧐 Assumption Auditor]
-        Graph --> LA[🧩 Logic Analyst]
-        Graph --> RV[✅ Requirement Validator]
-        Graph --> TA[📐 Theory Analyst]
-        Graph --> RA[⚠️ Risk Analyst]
-        Graph --> AG[💡 Alternative Generator]
-    end
+From the repository root in a separate shell, choose a fresh local database filename for the first demo. Reuse that filename to reopen saved trials.
 
-    subgraph Phase 2: Adversarial Chamber
-        CA & EI & AA & LA & RV & TA & RA & AG --> Pros[⚔️ Prosecution Agent]
-        CA & EI & AA & LA & RV & TA & RA & AG --> Def[🛡️ Defense Agent]
-        Pros <-->|Multi-Turn Debate & Counter-Challenges| Def
-        Pros & Def --> CE[⚡ Cross-Examiner Engine]
-        CE --> REC[⚖️ Evidence Reconciliation Engine]
-    end
+~~~powershell
+$env:LLM_PROVIDER = 'mock'
+$env:DATABASE_URL = 'sqlite+aiosqlite:///./demo.sqlite'
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+~~~
 
-    subgraph Phase 3: Judicial Adjudication & Stress-Testing
-        REC & CE & Pros & Def --> Judge[👨‍⚖️ Presiding Judge Agent]
-        Judge --> Sens[🧪 Sensitivity & What-If Engine]
-        Sens --> Verdict[📜 Final Calibrated Verdict & Report]
-    end
+In another shell from the repository root, start the interface.
 
-    Verdict --> HITL[👥 Human-in-the-Loop Review]
-    HITL -->|Accept / Override / Mitigate| FinalOutput([🎯 Certified Strategic Decision])
-```
+~~~powershell
+Set-Location frontend
+npm run dev -- --host 127.0.0.1 --strictPort
+~~~
 
----
+Open [the workspace](http://127.0.0.1:5173). Check [health](http://127.0.0.1:8000/api/health) and the **DEMO** banner. No model key or environment file is required. Outside tests, existing environment files can affect settings. A live provider can send confirmed case text and selected evidence off the machine. Only use an explicitly authorized provider and inputs. The controlled evaluation uses simulated responses throughout.
 
-## 🌟 Key Capabilities & Features
+## How to try a review
 
-### 🔍 1. Natural Language Decomposition (NLP)
-- Ingests raw strategy memos, architectural proposals, or free-form text.
-- Parses unstructured narrative into **Atomic Claims**, **Explicit/Implicit Assumptions**, **Constraints**, **Theories**, and **Risk Factors**.
-- Ingests and indexes PDF, DOCX, and text benchmark reports into vector & keyword retrieval indexes.
+1. Create a decision case. Review the extracted or manual fields, split claims and requirements onto separate lines, and correct the draft. A claim is a statement about the proposal. A hard requirement sets a limit for every option.
+2. In Evidence & Documents, preview a selected file, pasted excerpt or measurement. Include the workload, environment, time window, method, units, observation date and percentile where applicable. Approve the excerpts in the draft and review the links before confirming.
+3. Summon Court. Follow the role log, then open the recommendation, decision graph and evidence trace. Check the measured lines, unresolved disputes, simpler options and next test. A missing measurement remains unknown.
+4. Edit or replace evidence in a new version. The next trial searches the approved excerpts again and can reuse unchanged verified checks. Comparisons and final policy run again. A full recheck is available in the courtroom.
+5. What-If changes one reviewed limit, numeric workload, assumption or evidence availability at a time. A separate claim keeps its own threshold. Adopting a scenario creates an unconfirmed draft. Run history preserves the original review.
+6. Record the human decision and download the Markdown architecture decision record for the selected completed trial. A later human decision adds review history to the export. A scenario report is hypothetical. A failed trial cannot be signed off.
 
-### 🧠 2. 11 Specialized Autonomous Agents
-| Agent | Responsibility | Core Metrics Evaluated |
-| :--- | :--- | :--- |
-| **🔍 Case Analyst** | Scope framing, boundary conditions & ambiguity detection | Semantic clarity, undefined variables |
-| **📁 Evidence Investigator** | Verifies claim directness, reliability, and proof sources | Relevance (0-1), Evidence Strength (0-1) |
-| **🧐 Assumption Auditor** | Discovers hidden premises and unverified dependencies | Fragility index, Criticality (0-1) |
-| **🧩 Logic Analyst** | Audits reasoning chains for fallacies and inductive leaps | Deductive validity, Soundness score |
-| **✅ Requirement Validator** | Evaluates compliance against hard budget/time constraints | Constraint compliance, Violation flags |
-| **📐 Theory Analyst** | Tests domain scaling laws & architectural models | Precondition fit, Boundary limits |
-| **⚠️ Risk Analyst** | Quantifies failure modes, hazards, and blast radius | Probability, Impact, Severity score |
-| **💡 Alternative Generator** | Synthesizes viable competing options & tradeoff matrices | Feasibility vs Requirement fit |
-| **⚔️ Prosecution Agent** | Challenges vulnerabilities, hidden costs & downside risks | Attack strength, Counter-evidence |
-| **🛡️ Defense Agent** | Advocates value proposition, mitigations & safety margins | Defense robustness, Concessions |
-| **👨‍⚖️ Presiding Judge** | Synthesizes evidence (NO majority voting) for calibrated ruling | Decision Correctness vs Justification |
+## What the checks mean
 
-### ⚡ 3. Multi-Turn Adversarial Chamber & Reconciliation
-- Structured multi-round debate between **Prosecution** and **Defense**.
-- **Cross-Examiner Engine** forces targeted evidentiary rebuttals and concessions.
-- **Evidence Reconciliation Engine** algorithmically resolves contradictions using recency weighting, source authority hierarchy, and directness comparison.
+| Example requirement | Example measured line | Conditions |
+| --- | --- | --- |
+| p95 latency < 200 ms | Current &#124; p95 latency = 340 ms | Same workload, ms and p95 |
+| Staleness <= 0 ms | Index only &#124; Staleness = 0 ms | Dated freshness measurement with workload, units, environment, time window and method |
+| Throughput >= 500 RPS | Throughput = 600 RPS | Matching workload and units |
+| Restart survival >= 100% | Restart survival = 100% | Dated restart test with matching workload, %, environment and window |
+| Cost <= 10 | Cost = 8 | Use consistent currencies and units |
+| Operational steps <= 6 | Index only &#124; Operational steps = 2 | Measure each option's operating effort |
 
-### 🧪 4. What-If Sandbox & Sensitivity Stress-Testing
-- Simulates tipping points (e.g. *"What if engineering retraining takes 3 months instead of 0?"* or *"What if cloud egress costs double?"*).
-- Dynamic real-time graph recalculation reveals fragile assumptions that could flip a `VALID` decision into `INVALID`.
+A line without an option prefix describes the proposal. Use the exact alternative name followed by a vertical bar. A matching line proves only what the supplied observation states. Zero observed staleness gives evidence for the tested workload, with no guarantee about future requests.
 
-### 👥 5. Human-in-the-Loop (HITL) Governance
-- Formal judicial sign-off workflow with **Accept**, **Reject**, or **Override** capabilities.
-- Full cryptographic audit trails tracking every agent token, prompt, finding, and human comment.
+The reader accepts selected PDF, DOCX, text, log, JSON, code and configuration excerpts. See [the ingestion limits and extension list](backend/app/evidence/doc_ingestion.py). Limits include 2 MiB per file, 8 MiB per case, 24 sources, 128 excerpts and 120,000 extracted characters per case. Remove credentials before input. Exclusions can miss sensitive data. Code can show structure. The reviewer does not execute it or crawl the repository. Unrecognized claims need clarification or human review.
 
----
+## How the court works
 
-## 📁 Repository Structure
+- A run builds a typed decision graph and a local BM25 keyword index over approved excerpts. Links, independent counter-search and exact metric lines guide selection. The trace records coverage, omissions, source ranges and approximate input sizes. There is no persistent vector index in this path.
+- The routing plan activates specialists according to the case. Some roles are deterministic checks or local comparisons. Debate focuses on material disputes. Advisory opinions remain unverified. A required failure prevents sign-off. The final policy separates feasibility from justification. Numerical legacy confidence fields are uncalibrated.
+- A measured simpler option can win when it meets every checked limit, demonstrably reduces operating steps and addresses a comparable baseline failure, even if the proposal lacks matched latency or freshness data. The missing proposal results remain visible. A hard breach still blocks approval.
+- SQLite stores versions, trials, scenarios, audit events and human decisions. Event replay supports reconnects. The Markdown record includes source references and limitations. Hashes and the event log support inspection but cannot prove the truth of the input.
+- The benchmark compares retrieval methods, a single prompt, a rules-only control, specialist routing and selective versus full reruns. A canned mock answer cannot establish accuracy, savings or superiority over another assistant.
 
-```
-multi-agent-decision-court/
-├── backend/                         # FastAPI Application Core
-│   ├── app/
-│   │   ├── agents/                  # 11 Specialized Autonomous Court Agents
-│   │   │   ├── alternative_generator.py
-│   │   │   ├── assumption_auditor.py
-│   │   │   ├── case_analyst.py
-│   │   │   ├── cross_examiner.py
-│   │   │   ├── decomposer.py
-│   │   │   ├── defense.py
-│   │   │   ├── evidence_investigator.py
-│   │   │   ├── judge.py
-│   │   │   ├── logic_analyst.py
-│   │   │   ├── prosecution.py
-│   │   │   ├── requirement_validator.py
-│   │   │   ├── risk_analyst.py
-│   │   │   ├── sensitivity_engine.py
-│   │   │   └── theory_analyst.py
-│   │   ├── api/                     # REST & WebSocket Route Handlers
-│   │   │   ├── audit.py             # Governance & Audit log API
-│   │   │   ├── auth.py              # Role-Based Access Control
-│   │   │   ├── cases.py             # Case creation & Document upload
-│   │   │   └── court.py             # Live Trial proceedings & WebSockets
-│   │   ├── decision_graph/          # Directed Decision Graph Engine
-│   │   │   ├── graph_engine.py      # NetworkX graph representation
-│   │   │   └── incremental_engine.py# Real-time state propagation
-│   │   ├── evidence/                # Ingestion & Reconciliation
-│   │   │   ├── doc_ingestion.py     # PDF, DOCX, TXT parser
-│   │   │   └── reconciliation.py    # Evidence conflict resolution
-│   │   ├── memory/                  # Shared Multi-Agent Context Store
-│   │   │   └── memory_manager.py
-│   │   ├── models/                  # SQLAlchemy Async DB Models
-│   │   │   ├── database.py
-│   │   │   └── db_models.py
-│   │   ├── orchestration/           # Control Plane & DAG Scheduler
-│   │   │   └── court_orchestrator.py
-│   │   ├── rag/                     # Hybrid BM25 & Semantic Retrieval
-│   │   │   └── retrieval.py
-│   │   ├── schemas/                 # Pydantic v2 Strong Data Types
-│   │   │   ├── court.py
-│   │   │   ├── entities.py
-│   │   │   └── enums.py
-│   │   ├── services/                # Provider Abstractions & Helpers
-│   │   │   ├── llm_provider.py      # OpenRouter, OpenAI, Mock providers
-│   │   │   ├── report_generator.py  # Markdown / JSON Audit generator
-│   │   │   └── structured_output.py # JSON extraction & repair layer
-│   │   ├── tools/                   # Analytical Tools & Python Sandbox
-│   │   │   └── tool_layer.py
-│   │   ├── config.py                # Pydantic BaseSettings
-│   │   └── main.py                  # FastAPI Application Factory
-│   ├── tests/                       # Complete Pytest Automation Suite
-│   │   ├── test_adversarial_court.py
-│   │   ├── test_api_integration.py
-│   │   ├── test_evaluation_benchmark.py
-│   │   ├── test_foundation.py
-│   │   ├── test_graph_and_memory.py
-│   │   ├── test_ingestion_and_decomposer.py
-│   │   ├── test_judge_and_report.py
-│   │   ├── test_orchestrator.py
-│   │   └── test_specialized_agents.py
-│   └── requirements.txt
-│
-├── frontend/                        # React 18 + Vite + TypeScript Application
-│   ├── src/
-│   │   ├── api/                     # Axios Client & Backend Endpoints
-│   │   │   └── client.ts
-│   │   ├── components/              # Reusable UI & Layout Components
-│   │   │   ├── Header.tsx
-│   │   │   ├── Layout.tsx
-│   │   │   └── MetricCard.tsx
-│   │   ├── types/                   # TypeScript Interfaces & Enums
-│   │   │   └── index.ts
-│   │   ├── views/                   # Interactive Dashboard Views
-│   │   │   ├── AdversarialDebateView.tsx # Prosecution vs Defense Debate
-│   │   │   ├── CaseWorkspace.tsx         # Unified Tabbed Case Hub
-│   │   │   ├── CreateCase.tsx            # NLP Case Creation Wizard
-│   │   │   ├── Dashboard.tsx             # Executive Overview & Stats
-│   │   │   ├── DecisionGraphViewer.tsx   # Interactive Node-Link Graph
-│   │   │   ├── EvidenceExplorer.tsx      # Document Upload & Fact Matrix
-│   │   │   ├── LiveCourtRoom.tsx         # Real-time WebSocket Stream
-│   │   │   ├── VerdictDashboard.tsx      # Calibrated Adjudication & Rationale
-│   │   │   └── WhatIfSandbox.tsx         # Tipping Point Sensitivity Lab
-│   │   ├── App.tsx                  # React Router Configuration
-│   │   ├── index.css                # Tailwind CSS Styles
-│   │   └── main.tsx
-│   ├── package.json
-│   ├── tailwind.config.js
-│   ├── tsconfig.json
-│   └── vite.config.ts
-│
-├── .env.example                     # Environment Configuration Template
-├── .gitignore                       # Git Exclusion Rules
-├── pytest.ini                       # Test Suite Configuration
-└── README.md                        # Master Documentation
-```
+## Local recovery and license
 
----
+If the browser disconnects, reload and inspect Run history before retrying. On a single-worker restart, abandoned trials are marked failed. A retry creates a separate attempt. Stop the worker before making an offline backup of the database and any SQLite sidecar files. Rehearse upgrades on copies. Startup creates missing tables, with no general migration guarantee for older schemas.
 
-## 🚀 Quick Start Guide
-
-### Prerequisites
-- **Python 3.11+** (Python 3.12 recommended)
-- **Node.js 18+** & **npm 9+**
-- (Optional) OpenRouter API Key for live AI models (free models supported)
-
----
-
-### Step 1: Clone & Configure
-
-```bash
-# Clone the repository
-git clone https://github.com/<your-username>/multi-agent-decision-court.git
-cd multi-agent-decision-court
-
-# Create .env from template
-cp .env.example .env
-```
-
-Configure your `.env` file:
-```env
-# Set to 'openrouter' for live AI or 'mock' for instant offline testing
-LLM_PROVIDER=openrouter
-OPENROUTER_API_KEY=sk-or-v1-your_openrouter_key_here
-OPENROUTER_MODEL=minimax/minimax-m3:free
-```
-
----
-
-### Step 2: Launch Backend (FastAPI)
-
-```bash
-# Windows PowerShell:
-$env:PYTHONPATH="backend"
-.\venv\Scripts\uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-
-# Linux / macOS:
-export PYTHONPATH="backend"
-./venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-
-- 🌐 **API Base:** `http://localhost:8000`
-- 📖 **Interactive Swagger UI:** `http://localhost:8000/docs`
-- 🩺 **Health Check:** `http://localhost:8000/api/health`
-
----
-
-### Step 3: Launch Frontend (React + Vite)
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-- 🚀 **Web App:** Open [**http://localhost:5173**](http://localhost:5173) in your browser.
-
----
-
-### Step 4: Run Automated Tests
-
-To execute all 29 automated test suites across unit, agent, integration, and evaluation benchmark layers:
-
-```bash
-# From the project root:
-pytest
-```
-
----
-
-## 🎯 Step-by-Step User Workflow
-
-1. **Create Case:** Navigate to **"New Decision Case"**, click **"Insert Sample Case"** (or type a custom strategic problem), and click **"Decompose & Create Case"**.
-2. **Explore Graph:** Inspect the generated **Decision Graph** connecting claims, assumptions, requirements, and risks.
-3. **Upload Evidence:** Add benchmark PDF/DOCX files or factual notes in the **"Evidence & Documents"** tab.
-4. **Summon Court:** Open **"Live Court Room"** and click **"Summon Court & Begin Trial"**:
-   - Watch live streaming feeds as Prosecution and Defense present evidence and cross-examine assumptions.
-   - Observe real-time contradiction reconciliation and witness testimony.
-5. **Inspect Verdict:** Review the Presiding Judge's calibrated ruling, distinguishing **Decision Correctness** from **Decision Justification**.
-6. **Stress-Test:** Use the **What-If Sandbox** to toggle assumptions and test failure scenarios.
-7. **Human Governance:** Submit human evaluator sign-off (Accept, Reject, or Conditional Approval) and download the executive Markdown audit report.
-
----
-
-## 🛡️ License
-
-This project is licensed under the **MIT License**. See the [LICENSE](LICENSE) file for details.
+No license file was found in this checkout. The owner needs to confirm licensing terms before redistribution.

@@ -227,7 +227,7 @@ async def test_disposable_legacy_upgrade_and_worker_restart(monkeypatch, tmp_pat
     path = "/api/cases/CASE-old"
     try:
         async with engine.begin() as conn:
-            old = [table for table in Base.metadata.sorted_tables if table.name != "court_runs"]
+            old = [table for table in Base.metadata.sorted_tables if table.name not in {"court_runs", "review_scenarios"}]
             await conn.run_sync(Base.metadata.create_all, tables=old)
         async with database.async_session() as db:
             db.add(CaseDB(case_id=case.case_id, title=case.title, problem=case.problem,
@@ -241,6 +241,8 @@ async def test_disposable_legacy_upgrade_and_worker_restart(monkeypatch, tmp_pat
                 assert (await http.get(path)).json()["case_id"] == "CASE-old"
                 assert "unavailable" in (await http.get(path + "/verdict")).json()["historical_details"]
                 a, b = await start(http, path), await start(http, path)
+                scenarios = await http.get(path + "/runs/" + a["run_id"] + "/scenarios")
+                assert scenarios.status_code == 200 and not scenarios.json()["scenarios"]
                 async with database.async_session() as db:
                     abandoned = await runs.claim(db, case.case_id, None)
             await engine.dispose()
