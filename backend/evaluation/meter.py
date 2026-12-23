@@ -1,4 +1,4 @@
-"""Benchmark-only transport. No ambient provider selection, storage, retries or fallback."""
+"""Benchmark-only transport. No ambient provider selection, storage, unbounded retries or fallback."""
 import asyncio
 import json
 import math
@@ -8,6 +8,7 @@ import httpx
 
 from app.services.llm_provider import BaseLLMProvider, LLMMessage, LLMResponse
 from .cases import digest
+from .quota import Quota
 
 MODEL = "gpt-5.4-mini-2026-03-17"
 URL = "https://api.openai.com/v1/chat/completions"
@@ -95,7 +96,7 @@ class Meter:
     """Reserve before yielding, even for concurrent specialists. Never persist request bodies."""
     def __init__(self, scoped, wallet, packet, replay=None):
         self.scoped, self.wallet = scoped, wallet
-        self.scope, self.model_name = scoped.scope, MODEL
+        self.scope, self.model_name = scoped.scope, scoped.model_name
         self.packet = packet
         self.used_in = self.used_out = 0
         self.calls, self.answers = [], {}
@@ -117,8 +118,9 @@ class Meter:
         data = "Approved case data only\n" + json.dumps(self.packet, separators=(",", ":"))
         sent = [messages[0], LLMMessage(role="user", content=data), *messages[1:]]
         size = sum(32 + len(m.content.encode()) for m in sent) + 512
-        reserve = IN * size + OUT * max_tokens
-        row = dict(role=role, input_bytes_bound=size, max_output=max_tokens,
+        gemini = isinstance(self.wallet, Quota)
+        reserve = 0 if gemini else IN * size + OUT * max_tokens
+        row = dict(role=role, provider="gemini" if gemini else "openai", input_bytes_bound=size, max_output=max_tokens,
                    prompt_hash=digest([m.model_dump() for m in sent]), status="blocked", charged=0)
         self.calls.append(row)
         if self.used_in + size > INPUT or self.used_out + max_tokens > OUTPUT:
@@ -129,8 +131,14 @@ class Meter:
         row.update(status="failed", charged=reserve)
         start = perf_counter()
         try:
-            reply = await self.scoped.generate_text(messages=sent, max_tokens=max_tokens)
-            if self.scope["destination"] == URL:
+            async def send():
+                return await self.scoped.generate_text(messages=sent, max_tokens=max_tokens)
+
+            reply = await self.wallet.request(row, send) if gemini else await send()
+            if gemini and self.wallet.live:
+                row.update(input_tokens=reply.usage["prompt_tokens"], output_tokens=reply.usage["completion_tokens"],
+                           thinking_tokens=reply.usage["thinking_tokens"], model_version=reply.usage["version"])
+            elif self.scope["destination"] == URL:
                 a, b = (reply.usage.get(k) for k in ("prompt_tokens", "completion_tokens"))
                 if (reply.provider != "openai" or reply.model != MODEL or type(a) != int
                         or type(b) != int or a <= 0 or b <= 0 or reply.usage.get("total_tokens") != a+b):
@@ -155,4 +163,4 @@ class Meter:
                 self.wallet.halted = True
             raise
         finally:
-            row["ms"] = round((perf_counter()-start)*1000, 2)
+            row["ms"] = row.get("network_ms", round((perf_counter()-start)*1000, 2))

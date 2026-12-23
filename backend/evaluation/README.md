@@ -30,7 +30,40 @@ No credential is needed. Each output must be new. The offline CLI blocks socket 
 - Run with --out RUN --cents 500 --ratings SCORED.json to create rated.json. This local command never sends data. All returned answers need ratings. Failed answers receive zero. Automatic points cover the decision (25), decisive line coverage with no invented references (10), correct alternative or correctly declining to choose one (10), and both decisions in the pair (10). Human points cover support (10), risk (15), uncertainty (10) and usefulness (10). No 100-point score is shown until rating. Do not compare the unpaired omission scores with primary totals. Inspect the matched finding and its disappearance when removed.
 - Review unique findings against supplied lines. A critical error blocks promotion. Require a specialist's material gain over B and C on two independent families, each reproduced in two of three attempts, lost on omission and restored on return, without regressions and within approved cost and time. A helpful explanation alone can justify on-demand use. Prefer the cheaper method in a tie.
 
-## Separate future live authorization
+## Gemini Free benchmark
+
+Choose this route for a no-spend trial. The existing OpenAI route remains separate. No credentials, internet access, or billing setup are needed for an offline rehearsal. From the backend directory, using the Python environment from the setup above, choose a new task output directory.
+
+~~~powershell
+$out = 'D:\Gpt Business Plan Tasks\Multi Agent Decision Court\tasks\P02-033\new-rehearsal'
+& $python -m evaluation --provider gemini --families S01 --ablate --out $out
+~~~
+
+Omit --families S01 for all 12 paired decisions. --passes 3 repeats the selected pairs. Gemini accepts only an omitted or zero --cents value. Model, endpoint, provider, quotas, code, cases, labels, passes and omissions are part of the approval fingerprint. The CLI uses the native [generateContent endpoint](https://ai.google.dev/api/generate-content) with structured JSON output, no tools, redirects, model switches or paid fallback. The main app settings and database remain separate.
+
+### Quotas and resume
+
+The defaults are rehearsal settings. Before approving a live plan, copy limits from the selected project's [AI Studio rate limits](https://aistudio.google.com/rate-limit) or set smaller limits and repeat the rehearsal. The account's remaining quota cannot be discovered offline.
+
+| Flag | Default | Effect |
+| --- | ---: | --- |
+| --rpm | 5 | Requests in a rolling minute |
+| --tpm | 30000 | Conservative framed input bytes used to reserve input tokens per minute |
+| --rpd | 20 | Requests until the next Pacific midnight |
+| --retries | 3 | Additional automatic attempts per transient failure sequence, maximum 5 |
+| --max-wait | 90 | Longest single automatic sleep in seconds before saving and exiting |
+
+One dispatcher serializes requests across roles. It counts attempted requests including retries before sending. The offline clock advances virtually over quota boundaries. The live path observes HTTP Retry-After and Google retryDelay, with exponential backoff and jitter for 429 and selected transient server errors. A daily quota pauses until the next Pacific midnight. On systems without Pacific timezone data, the conservative fallback may wait until 08:00 UTC. A time limit, uncertain in-flight request, invalid usage, zero quota, blocked response or non-retryable HTTP failure stops the run for review. Read the failure type in progress.json. Do not start another output folder to circumvent limits.
+
+If the command reports a quota pause, wait until the indicated UTC time. Repeat the exact same command and approval settings with --resume and the original output directory. Explicit resume renews the bounded retry cycle and preserves the cooldown, request counts and completed answers. Keep the project, key and code unchanged. Never edit progress.json. It contains the synthetic output cache and timing records. Keep it private. The runner rejects changed plans, changed mode, a busy output directory, unknown in-flight status and completed runs. It cannot track traffic from other folders, users or tools. Use a dedicated project with one run at a time. Wait statistics are separate from active method times. A resumed interrupted method can understate its original elapsed time.
+
+### Future authorization for Gemini only
+
+Use only a project explicitly marked Free in Google AI Studio with no billing linked. [Free-tier inputs and outputs may be used for product improvement](https://ai.google.dev/gemini-api/docs/pricing). Use only the built-in synthetic inputs. The CLI cannot determine the project's billing status from the key. Zero amounts are conditional on the free tier and are not a provider invoice. Stop if the console requests payment.
+
+A later authorized run requires a fresh output directory, --provider gemini, --live and --approve with the reviewed fingerprint. The dedicated shell must contain COURT_BENCH_LIVE set to AUTHORIZED, COURT_BENCH_GEMINI_TIER set to FREE_UNBILLED after verification and a privately entered COURT_BENCH_GEMINI_KEY. Never put a key in the command, repository or chat. Clear temporary variables after running. Never use the paid provider key here. Only simulated requests have been tested.
+
+## Separate future OpenAI authorization
 
 Stage 1 grants no live permission. The CLI ignores ambient app model keys, .env files and provider URLs. A live invocation needs all of the following together.
 

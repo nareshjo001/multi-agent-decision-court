@@ -16,6 +16,8 @@ from app.services import provider_scope
 from app.services.structured_output import extract_json_candidate
 from app.services.llm_provider import LLMMessage
 from .cases import as_case, key
+from .gemini import GeminiTrial, MODEL as GEMINI
+from .quota import Quota
 from .meter import MODEL, OUTPUT, SECONDS, Meter, ROLES, OpenAITrial, Simulation
 
 
@@ -84,17 +86,22 @@ async def evaluate(p, method, wallet, token=None, *, omit=None, replay=None, pri
     if settings.ACCESS_MODE != "local" or settings.LLM_ALLOW_FALLBACK:
         raise ValueError("Use local mode without fallback")
     start = perf_counter()
-    backend = OpenAITrial(MODEL, token) if token else Simulation(MODEL)
+    gemini = isinstance(wallet, Quota)
+    model = GEMINI if gemini else MODEL
+    if gemini and wallet.live != bool(token) and method not in ("B", "L"):
+        raise ValueError("Gemini mode mismatch")
+    trial = GeminiTrial if gemini else OpenAITrial
+    backend = trial(model, token) if token else Simulation(model)
     case = as_case(p)
     case.review_mode = dict(A="verified", B="verified", L="verified", D="targeted", E="full")[method]
     result = dict(case=key(p), method=method, omit=omit, answer=None, advice=[], roles={},
                   proposed=None, status="failed", calls=[])
     state = None
     with ExitStack() as stack:
-        stack.enter_context(patch.multiple(settings, LLM_PROVIDER="openai" if token else "custom",
-                                           LLM_MODEL=MODEL, LLM_MAX_RETRIES=0, LLM_OUTPUT_TOKENS=2000,
+        stack.enter_context(patch.multiple(settings, LLM_PROVIDER="openai" if token and not gemini else "custom",
+                                           LLM_MODEL=model, LLM_MAX_RETRIES=0, LLM_OUTPUT_TOKENS=2000,
                                            LLM_CONTEXT_TOKENS=96000, LLM_RUN_TOKEN_LIMIT=100000,
-                                           LLM_TIMEOUT_SECONDS=60, LLM_RUN_COST_LIMIT_USD=None,
+                                           LLM_TIMEOUT_SECONDS=170 if gemini else 60, LLM_RUN_COST_LIMIT_USD=None,
                                            LLM_USD_PER_MILLION_TOKENS=None))
         stack.enter_context(patch.object(provider_scope, "get_llm_provider", return_value=backend))
         case.provider_scope = provider_scope.describe()
@@ -140,4 +147,6 @@ async def evaluate(p, method, wallet, token=None, *, omit=None, replay=None, pri
         except Exception as exc:
             result["error"] = type(exc).__name__
     result["ms"] = round((perf_counter() - start)*1000, 3)
+    if gemini and wallet.halted:
+        result["status"] = "failed"
     return result, state, client.answers

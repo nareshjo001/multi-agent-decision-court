@@ -83,6 +83,11 @@ def costs(calls):
     # Planning assumption. Do not use the length of the canned mock as an expected answer.
     target = sum(min(c["max_output"], 1200 if c["role"] == "single" else 700) for c in sent)
     known = all("input_tokens" in c for c in sent)
+    if any(c.get("provider") == "gemini" for c in calls):
+        return dict(calls=len(sent), blocked=len(calls)-len(sent), estimated_input=estimate,
+                    assumed_output=target, planning_usd=0, reserved_usd=0, usage_usd=0 if known else None,
+                    measured_input=sum(c["input_tokens"] for c in sent) if known else None,
+                    measured_output=sum(c["output_tokens"] for c in sent) if known else None)
     return dict(calls=len(sent), blocked=len(calls)-len(sent), estimated_input=estimate,
                 assumed_output=target, planning_usd=(estimate*IN+target*OUT)/1e9,
                 reserved_usd=(size*IN+ceiling*OUT)/1e9,
