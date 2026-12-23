@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../api/client';
 
+import { Assignment } from './Access';
+import { secureOrigin } from '../api/client';
 import { ReviewTrace } from './ReviewTrace';
 
 const historical: Record<string, string> = {
@@ -235,13 +237,14 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
           <button className="mr-4 text-indigo-200 underline" key={d.target_id} onClick={() => onInspect?.(d.target_id)}>Inspect {d.label}</button>)}
       </section>}
       {trial && <section className="space-y-4 rounded-2xl border border-indigo-400/30 bg-slate-900 p-5">
-        <h3 className="font-semibold">Human decision · Simulated local reviewer</h3>
+        <h3 className="font-semibold">Human decision{!secureOrigin && ' · Simulated local reviewer'}</h3>
         {trial.human_review ? <>
           <p className="text-indigo-200">{trial.human_review.action} · {trial.human_review.meaning}</p>
           <p className="break-words">{trial.human_review.notes}</p>
           {trial.human_review.override_reason && <p className="break-words">Reason · {trial.human_review.override_reason}</p>}
           <p className="text-sm text-slate-300">{trial.human_review.reviewer_id} · {new Date(trial.human_review.reviewed_at).toLocaleString()}</p>
-        </> : canReview ? <form className="space-y-4" onSubmit={handleReview}>
+        </> : canReview && secureOrigin ? <Assignment key={trial.run_id} id={caseId} run={trial.run_id}/> :
+          canReview ? <form className="space-y-4" onSubmit={handleReview}>
           <p className="text-sm text-slate-300">Recorded as local-demo. Modifying or rejecting the recommendation requires a reason. Change engineering inputs through a new draft.</p>
           {verdict.verdict === 'INSUFFICIENT_EVIDENCE' && <p className="text-amber-200">Accepting acknowledges missing evidence. Technical approval remains unavailable.</p>}
           <fieldset className="flex flex-wrap gap-4"><legend className="mb-2 text-sm">Choose a decision</legend>

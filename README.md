@@ -85,6 +85,27 @@ The reader accepts selected PDF, DOCX, text, log, JSON, code and configuration e
 - SQLite stores versions, trials, scenarios, audit events and human decisions. Event replay supports reconnects. The Markdown record includes source references and limitations. Hashes and the event log support inspection but cannot prove the truth of the input.
 - The benchmark compares retrieval methods, a single prompt, a rules-only control, specialist routing and selective versus full reruns. A canned mock answer cannot establish accuracy, savings or superiority over another assistant.
 
+## Restricted shared mode
+
+The default HTTP demo stays on loopback. Use only synthetic data. A shared trial requires separate approval for the host, storage, directory, retention and recovery controls. Never expose the demo behind a proxy.
+
+Shared mode is intended for one worker and a small team. Serve the built frontend and API from the same HTTPS origin, including WSS. Forward the original host and verified scheme only from a trusted proxy. Disable raw HTTP access logs and debug output. Set these server options before process startup.
+
+| Option | Shared setting |
+| --- | --- |
+| ACCESS_MODE | shared |
+| COURT_ORIGIN | One exact HTTPS origin, for example https://court.example.test without a trailing slash |
+| COURT_DIRECTORY | Absolute path to a read-only, operator-managed JSON file outside the web root and repository |
+| DATABASE_URL | Explicit dedicated SQLite location. Never reuse the demo file. |
+| LLM_PROVIDER, LLM_ALLOW_FALLBACK, DEBUG | mock, false, false |
+| SESSION_MINUTES | 30 by default, 1 through 60 allowed |
+
+The directory is a JSON array. Each row has user_id, organization_id, role and key_digest. Use unique, permanent user IDs. Use letters, digits, underscores or hyphens for IDs. Issue each person a different cryptographically random 32-byte key encoded as unpadded URL-safe Base64 (43 characters). Store only the lowercase SHA-256 hex digest of that encoded string. This scheme requires random credentials, never human passwords. Deliver keys individually through a protected channel. Replace the directory atomically for revocation or rotation. Restart the worker to clear all sessions. Protect these files and backups with OS access controls and encryption.
+
+An ANALYST owns cases they create, chooses approved evidence, runs comparisons and exports records. On the current completed recommendation, assign an in-organization REVIEWER by ID. The reviewer sees a limited summary and records a decision. An edit or rerun clears the assignment. The operator must never recycle IDs. Shared mode ignores legacy rows without an explicit ownership record. No automatic ownership conversion is provided.
+
+The server issues a secure, HTTP-only session cookie. Requests and live sends recheck access. Shared analysis uses local simulated responses only. Case history persists until authorized disposal. No automated deletion or production deployment is included. The isolated tests in [test_shared_access.py](backend/tests/test_shared_access.py) cover separation, recovery and rollback.
+
 ## Local recovery and license
 
 If the browser disconnects, reload and inspect Run history before retrying. On a single-worker restart, abandoned trials are marked failed. A retry creates a separate attempt. Stop the worker before making an offline backup of the database and any SQLite sidecar files. Rehearse upgrades on copies. Startup creates missing tables, with no general migration guarantee for older schemas.

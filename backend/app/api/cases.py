@@ -7,7 +7,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app.api.auth import LOCAL_ORG, LOCAL_OWNER, local_cases, require_case
+from app.api.auth import actor, case_scope, require_case, shared
 from app.decision_graph.graph_engine import DecisionGraph
 from app.evidence.doc_ingestion import (
     DocumentParser, Rejected, check_path, FILE_LIMIT, TOTAL_BYTES, TOTAL_TEXT,
@@ -15,7 +15,7 @@ from app.evidence.doc_ingestion import (
 )
 from app.intake import Submission, Confirmation, SourceInfo, build_case, check_fields, confirm
 from app.models.database import get_db
-from app.models.db_models import CaseDB, CaseVersionDB, AuditLogDB
+from app.models.db_models import CaseAccessDB, CaseDB, CaseVersionDB, AuditLogDB
 from app.schemas.entities import DecisionCase
 from app.services.provider_scope import describe
 
@@ -44,7 +44,13 @@ async def save(db, case, event, **details):
     fields = dict(title=case.title, problem=case.problem, proposed_decision=case.proposed_decision,
                   context=case.context, version=case.version, data_json=snapshot, state="DRAFT")
     if creating:
-        db.add(CaseDB(case_id=case.case_id, organization_id=LOCAL_ORG, created_by=LOCAL_OWNER, **fields))
+        user = actor()
+        if shared() and user.role != "ANALYST":
+            raise HTTPException(403, "Only analysts may create cases.")
+        db.add(CaseDB(case_id=case.case_id, organization_id=user.organization_id, created_by=user.user_id, **fields))
+        if shared():
+            await db.flush()
+            db.add(CaseAccessDB(case_id=case.case_id, organization_id=user.organization_id, owner_id=user.user_id))
     else:
         changed = await db.execute(update(CaseDB).where(
             CaseDB.case_id == case.case_id, CaseDB.version == case.version - 1,
@@ -52,9 +58,15 @@ async def save(db, case, event, **details):
         ).values(**fields))
         if not changed.rowcount:
             raise HTTPException(409, "Case changed or a trial is active. Refresh the draft.")
+        if shared():
+            await db.execute(update(CaseAccessDB).where(CaseAccessDB.case_id == case.case_id)
+                             .values(reviewer_id=None, run_id=None))
+    if shared():
+        for key in ("filename", "title", "exclusions", "scope"):
+            details.pop(key, None)
     db.add(CaseVersionDB(case_id=case.case_id, version=case.version,
                          snapshot_json=snapshot, change_summary=event))
-    db.add(AuditLogDB(case_id=case.case_id, event_type=event, actor=LOCAL_OWNER,
+    db.add(AuditLogDB(case_id=case.case_id, event_type=event, actor=actor().user_id,
                       details=json.dumps({"version": case.version, **details})))
     await db.commit()
 
@@ -72,14 +84,16 @@ async def create_case(req: Submission, db: AsyncSession = Depends(get_db)):
 @router.get("")
 async def list_cases(offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
                      summary: bool = False, db: AsyncSession = Depends(get_db)):
-    query = local_cases().order_by(CaseDB.updated_at.desc(), CaseDB.case_id)
+    query = case_scope().order_by(CaseDB.updated_at.desc(), CaseDB.case_id)
     if not summary:
         # Preserve the original detailed response for existing clients.
+        if shared():
+            query = query.limit(limit).offset(offset)
         return [response(row) for row in await db.scalars(query)]
     columns = (CaseDB.case_id, CaseDB.title, CaseDB.problem, CaseDB.proposed_decision, CaseDB.state,
                CaseDB.version, CaseDB.updated_at)
     page = await db.execute(query.with_only_columns(*columns).limit(limit).offset(offset))
-    totals = await db.execute(local_cases().with_only_columns(
+    totals = await db.execute(case_scope().with_only_columns(
         CaseDB.state, func.count(CaseDB.case_id)).group_by(CaseDB.state))
     counts = dict(totals.all())
     return {"items": page.mappings().all(), "counts": counts, "total": sum(counts.values())}
@@ -121,7 +135,7 @@ async def confirm_draft(case_id: str, req: Confirmation, db: AsyncSession = Depe
     new_links = {(c.claim_id, eid) for c in case.claims for eid in c.source_evidence_ids}
     for target, eid in sorted(original_links ^ new_links):
         event = "LINK_ADDED" if (target, eid) in new_links else "LINK_REMOVED"
-        db.add(AuditLogDB(case_id=case_id, actor=LOCAL_OWNER, event_type=event,
+        db.add(AuditLogDB(case_id=case_id, actor=actor().user_id, event_type=event,
                           details=json.dumps(dict(version=case.version + 1, target_id=target, evidence_id=eid))))
     await save(db, case, "DRAFT_CONFIRMED", scope=scope, included=case.included_evidence_ids,
                exclusions=case.exclusions)
@@ -178,7 +192,7 @@ async def upload_document(
         items = await run_in_threadpool(extract_selection, case, raw, file.filename or "", info)
     except (Rejected, ValidationError) as exc:
         reason = str(exc) if isinstance(exc, Rejected) else "Invalid source metadata."
-        db.add(AuditLogDB(case_id=case_id, event_type="SOURCE_EXCLUDED", actor=LOCAL_OWNER,
+        db.add(AuditLogDB(case_id=case_id, event_type="SOURCE_EXCLUDED", actor=actor().user_id,
                           details=json.dumps({"version": case.version, "reason": reason})))
         await db.commit()
         raise HTTPException(422, reason) from exc

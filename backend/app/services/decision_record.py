@@ -1,13 +1,13 @@
-"""Run-scoped decisions and exports for the single-owner demonstration."""
+"""Run-scoped decisions and exports for local or assigned review."""
 import json
 from datetime import timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select, update
 
-from app.api.auth import LOCAL_OWNER, require_case
+from app.api.auth import actor, require_case, shared
 from app.models import runs
-from app.models.db_models import AuditLogDB, CaseDB, CourtRunDB, HumanReviewDB
+from app.models.db_models import AuditLogDB, CaseAccessDB, CaseDB, CourtRunDB, HumanReviewDB
 from app.schemas.entities import generate_id
 
 
@@ -51,7 +51,7 @@ def decision(run, review):
     return dict(review_id=review.review_id, case_id=run.case_id, run_id=run.run_id, version=run.version,
                 verdict_id=run.verdict_id, reviewer_id=review.reviewer_id, action=review.action,
                 notes=review.notes, override_reason=review.override_reason, reviewed_at=utc(review.reviewed_at),
-                meaning=meaning, simulated=True)
+                meaning=meaning, simulated=not shared())
 
 
 async def human_decision(db, run):
@@ -70,7 +70,7 @@ async def human_decision(db, run):
 
 
 async def submit(db, case_id, req):
-    case = await require_case(db, case_id)
+    case = await require_case(db, case_id, review=True)
     if case.state != "VERDICT_READY":
         raise HTTPException(409, "Only a current, unreviewed recommendation can be reviewed.")
     run, _ = await runs.current_result(db, case)
@@ -86,14 +86,20 @@ async def submit(db, case_id, req):
         raise HTTPException(422, "Explain the modification or rejection.")
     # Check the latest run again in the write, including same-version reruns.
     current = runs.runs(case_id).with_only_columns(CourtRunDB.run_id).limit(1).scalar_subquery()
+    grant = True
+    if shared():
+        grant = select(CaseAccessDB.case_id).where(
+            CaseAccessDB.case_id == case_id, CaseAccessDB.organization_id == actor().organization_id,
+            CaseAccessDB.owner_id == case.created_by, CaseAccessDB.reviewer_id == actor().user_id,
+            CaseAccessDB.run_id == run.run_id).exists()
     state = "CLOSED" if req.action.value == "ACCEPT" else "HUMAN_REVIEW"
     changed = await db.execute(update(CaseDB).where(
         CaseDB.case_id == case_id, CaseDB.version == run.version,
-        CaseDB.state == "VERDICT_READY", current == run.run_id
+        CaseDB.state == "VERDICT_READY", current == run.run_id, grant
     ).values(state=state).execution_options(synchronize_session=False))
     if not changed.rowcount:
         raise HTTPException(409, "Recommendation already reviewed or replaced.")
-    row = HumanReviewDB(review_id=generate_id("REV"), case_id=case_id, reviewer_id=LOCAL_OWNER,
+    row = HumanReviewDB(review_id=generate_id("REV"), case_id=case_id, reviewer_id=actor().user_id,
                         action=req.action.value, notes=req.notes.strip(), override_reason=reason or None)
     db.add_all([row, runs.audit(run, "HUMAN_REVIEW_" + row.action,
                                review_id=row.review_id, verdict_id=run.verdict_id)])
@@ -113,7 +119,7 @@ def markdown(run, snapshot, human):
              "## Human decision"]
     if human:
         lines.extend([f"{human['action']} · {human['meaning']}",
-                      f"Simulated reviewer {human['reviewer_id']} · {human['reviewed_at']}",
+                      ("Simulated reviewer " if human["simulated"] else "Reviewer ") + f"{human['reviewer_id']} · {human['reviewed_at']}",
                       "Notes — " + human["notes"]])
         if human["override_reason"]:
             lines.append("Override reason — " + human["override_reason"])

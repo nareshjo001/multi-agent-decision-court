@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     STORAGE_DIR: str = "./storage"
     
     # Security (Module 38)
+    ACCESS_MODE: Literal["local", "shared"] = "local"
+    COURT_ORIGIN: str = ""
+    COURT_DIRECTORY: str = ""
+    SESSION_MINUTES: int = Field(30, ge=1, le=60)
     SECRET_KEY: str = "madc-dev-secret-key-change-in-production-32bytes"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
     

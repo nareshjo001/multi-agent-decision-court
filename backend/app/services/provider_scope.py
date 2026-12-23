@@ -9,7 +9,13 @@ from app.evidence.doc_ingestion import sanitize_untrusted_text
 from app.services.llm_provider import get_llm_provider, MockLLMProvider, LLMMessage
 
 
+def check_destination():
+    if settings.ACCESS_MODE == "shared" and (settings.LLM_PROVIDER != "mock" or settings.LLM_ALLOW_FALLBACK):
+        raise HTTPException(409, "Shared processing permits only local simulation without fallback.")
+
+
 def describe(provider=None):
+    check_destination()
     provider = provider or get_llm_provider()
     demo = settings.LLM_PROVIDER == "mock"
     if demo != isinstance(provider, MockLLMProvider):
@@ -33,7 +39,7 @@ def describe(provider=None):
 
 def require_scope(case, provider=None):
     scope = describe(provider)
-    if not case.intake_version and scope["mode"] == "DEMO":
+    if settings.ACCESS_MODE == "local" and not case.intake_version and scope["mode"] == "DEMO":
         return scope  # Historical demo inputs have no permission to leave this machine.
     if not case.confirmed or case.provider_scope != scope:
         raise HTTPException(409, "Confirm the current draft, provider and evidence before starting.")
@@ -64,6 +70,7 @@ class ScopedProvider:
 
 
 def for_review(case):
+    check_destination()
     provider = get_llm_provider()
     scope = require_scope(case, provider)
     view = case.model_copy(deep=True)

@@ -8,10 +8,10 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.auth import LOCAL_OWNER, local_cases, require_case
+from app.api.auth import LOCAL_OWNER, actor, case_scope, managed_cases, require_case, shared
 from app.config import settings
 from app.models import database
-from app.models.db_models import AuditLogDB, CaseDB, CourtRunDB, VerdictDB
+from app.models.db_models import AuditLogDB, CaseAccessDB, CaseDB, CourtRunDB, VerdictDB
 from app.schemas.entities import DecisionCase, generate_id
 from app.services.provider_scope import require_scope
 
@@ -20,8 +20,12 @@ _claim_lock = asyncio.Lock()
 
 
 def runs(case_id):
+    owner = LOCAL_OWNER
+    if shared():
+        owner = (select(CaseAccessDB.owner_id).where(CaseAccessDB.case_id == case_id,
+                 CaseAccessDB.organization_id == actor().organization_id).scalar_subquery())
     return select(CourtRunDB).where(
-        CourtRunDB.case_id == case_id, CourtRunDB.owner_id == LOCAL_OWNER
+        CourtRunDB.case_id == case_id, CourtRunDB.owner_id == owner
     ).order_by(CourtRunDB.id.desc())
 
 
@@ -35,8 +39,8 @@ def summary(run):
     return {field: getattr(run, field) for field in SUMMARY_FIELDS}
 
 
-def audit(run, event, **details):
-    return AuditLogDB(case_id=run.case_id, event_type=event, actor=LOCAL_OWNER,
+def audit(run, event, *, system=False, **details):
+    return AuditLogDB(case_id=run.case_id, event_type=event, actor="system" if system else actor().user_id,
                       details=json.dumps(dict(run_id=run.run_id, version=run.version, **details)))
 
 
@@ -59,7 +63,7 @@ async def claim(db: AsyncSession, case_id: str, key: str | None):
         require_scope(DecisionCase.model_validate_json(case.data_json))
         prior = await db.scalar(runs(case_id).with_only_columns(CourtRunDB.run_id).limit(1))
         run = CourtRunDB(
-            case_id=case_id, version=case.version, owner_id=LOCAL_OWNER,
+            case_id=case_id, version=case.version, owner_id=actor().user_id,
             run_id=generate_id("RUN"), request_key=key, status="RUNNING",
             input_json=case.data_json, config_json=settings.model_dump_json(include={
                 "LLM_PROVIDER", "LLM_MODEL", "FALLBACK_LLM_MODEL", "LLM_TIMEOUT_SECONDS",
@@ -74,6 +78,9 @@ async def claim(db: AsyncSession, case_id: str, key: str | None):
         )
         if not changed.rowcount:
             raise HTTPException(409, "Case changed or trial already active.")
+        if shared():
+            await db.execute(update(CaseAccessDB).where(CaseAccessDB.case_id == case_id)
+                             .values(reviewer_id=None, run_id=None))
         db.add_all([run, audit(run, "TRIAL_STARTED")])
         if prior:
             db.add(audit(run, "TRIAL_REPEATED", prior_run_id=prior))
@@ -106,24 +113,28 @@ async def complete(db, run, result):
     await db.commit()
 
 
-async def stop(db, run, status, cause, snapshot):
+async def stop(db, run, status, cause, snapshot, *, recovery=False):
     if run.status != "RUNNING":
         return
     run.status = status
     run.finished_at = datetime.now(timezone.utc)
     run.cause = cause
-    audit_checks(db, run, snapshot.get("review") or {})
+    if not recovery:
+        audit_checks(db, run, snapshot.get("review") or {})
     run.snapshot_json = json.dumps(snapshot)
     await db.execute(update(CaseDB).where(CaseDB.case_id == run.case_id).values(state=status))
-    db.add(audit(run, "TRIAL_" + status, cause=cause))
+    db.add(audit(run, "TRIAL_" + status, system=recovery, cause=cause))
 
 
 async def recover_abandoned():
     # Only startup of the sole local worker may declare an old attempt abandoned.
     async with database.async_session() as db:
-        owned = local_cases().with_only_columns(CaseDB.case_id)
+        cases = managed_cases() if shared() else case_scope()
+        owned = cases.with_only_columns(CaseDB.case_id)
+        owner = (select(CaseAccessDB.owner_id).where(CaseAccessDB.case_id == CourtRunDB.case_id)
+                 .scalar_subquery()) if shared() else LOCAL_OWNER
         abandoned = await db.scalars(select(CourtRunDB).where(
-            CourtRunDB.case_id.in_(owned), CourtRunDB.owner_id == LOCAL_OWNER,
+            CourtRunDB.case_id.in_(owned), CourtRunDB.owner_id == owner,
             CourtRunDB.status == "RUNNING",
         ))
         for run in abandoned.all():
@@ -136,11 +147,11 @@ async def recover_abandoned():
             events.append(CourtEvent(case_id=run.case_id, run_id=run.run_id, phase="FAILED",
                                      sequence=len(events) + 1, message=cause,
                                      data={"roles": roles}).model_dump(mode="json"))
-            await stop(db, run, "FAILED", cause, snapshot)
+            await stop(db, run, "FAILED", cause, snapshot, recovery=shared())
         # Older builds could leave a case analyzing without any attempt row.
-        for case in (await db.scalars(local_cases().where(CaseDB.state == "ANALYZING"))).all():
+        for case in (await db.scalars(cases.where(CaseDB.state == "ANALYZING"))).all():
             case.state = "FAILED"
-            db.add(AuditLogDB(case_id=case.case_id, event_type="TRIAL_FAILED",
+            db.add(AuditLogDB(case_id=case.case_id, event_type="TRIAL_FAILED", actor="system",
                               details=json.dumps({"cause": "Interrupted legacy trial"})))
         await db.commit()
 
@@ -151,7 +162,7 @@ async def current_result(db, case):
     if case.state in ("VERDICT_READY", "CLOSED", "HUMAN_REVIEW"):
         if run and run.version == case.version and run.status == "COMPLETED":
             return run, json.loads(run.snapshot_json)
-        if not run:
+        if not run and not shared():
             old = await db.scalar(select(VerdictDB).where(
                 VerdictDB.case_id == case.case_id, VerdictDB.version == case.version,
             ).order_by(VerdictDB.created_at.desc(), VerdictDB.verdict_id.desc()).limit(1))

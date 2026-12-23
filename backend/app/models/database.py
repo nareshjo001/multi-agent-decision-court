@@ -7,11 +7,12 @@ from typing import AsyncGenerator
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import settings
-from app.models.db_models import Base
+from app.models.db_models import Base, CaseAccessDB
 
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=settings.DEBUG,
+    hide_parameters=True,
     future=True,
 )
 
@@ -27,7 +28,10 @@ async def init_db() -> None:
     Initializes database tables on application startup.
     """
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        # Keep the existing local schema unchanged. Only shared storage needs grants.
+        tables = [table for table in Base.metadata.sorted_tables
+                  if settings.ACCESS_MODE == "shared" or table != CaseAccessDB.__table__]
+        await conn.run_sync(lambda db: Base.metadata.create_all(db, tables=tables))
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

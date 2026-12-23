@@ -19,8 +19,11 @@ class ToolLayer:
     @staticmethod
     def calculate(expression: str) -> str:
         """
-        Safe mathematical calculation tool.
+        Legacy demo utility. Never pass case or model input here.
         """
+        from app.config import settings
+        if settings.ACCESS_MODE == "shared":
+            raise PermissionError("Expression evaluation disabled.")
         allowed_names = {
             "math": math,
             "abs": abs,

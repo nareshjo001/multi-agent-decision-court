@@ -13,7 +13,7 @@ from app.models.database import get_db
 from app.models.db_models import AuditLogDB
 
 # Exclude filenames, narratives, reviewer notes, provider messages and source text.
-PUBLIC_FIELDS = {"scenario_id", "run_id", "version", "verdict_id", "verdict", "review_id", "source_id", "snapshot",
+PUBLIC_FIELDS = {"reviewer_id", "scenario_id", "run_id", "version", "verdict_id", "verdict", "review_id", "source_id", "snapshot",
                  "chunks_count", "target_id", "status", "role", "attempt", "rounds", "prior_run_id",
                  "included", "evidence_id", "sequence", "relation"}
 

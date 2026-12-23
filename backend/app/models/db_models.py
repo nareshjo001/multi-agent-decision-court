@@ -57,6 +57,17 @@ class CaseDB(Base):
     data_json = Column(Text, default="{}")
 
 
+class CaseAccessDB(Base):
+    """Only newly created, verified cases receive a row. No inferred grants."""
+    __tablename__ = "case_access"
+
+    case_id = Column(String(64), ForeignKey("cases.case_id"), primary_key=True)
+    organization_id = Column(String(64), nullable=False)
+    owner_id = Column(String(64), nullable=False, index=True)
+    reviewer_id = Column(String(64), index=True)
+    run_id = Column(String(64))
+
+
 class CaseVersionDB(Base):
     __tablename__ = "case_versions"
 

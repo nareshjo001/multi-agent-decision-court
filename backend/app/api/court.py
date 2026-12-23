@@ -1,20 +1,20 @@
-"""Court proceedings and durable attempt reads for the local demo."""
+"""Owner-scoped trials, event subscriptions and assigned decisions."""
 import asyncio
 import json
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from app.api.auth import require_case
-from app.config import DEMO_ORIGINS
+from app.api import auth
 from app.models import database, runs
 from app.models.database import get_db
-from app.models.db_models import CourtRunDB, VerdictDB, ScenarioDB
+from app.models.db_models import CaseAccessDB, CaseDB, CourtRunDB, VerdictDB, ScenarioDB
 from app.schemas.entities import DecisionCase, generate_id
 from app.services import decision_record
 from app.schemas.enums import HumanReviewAction
@@ -33,8 +33,8 @@ class HumanReviewRequest(BaseModel):
     run_id: Optional[str] = None
     version: Optional[int] = None
     action: Optional[HumanReviewAction] = None
-    notes: str
-    override_reason: Optional[str] = None
+    notes: str = Field(max_length=4000)
+    override_reason: Optional[str] = Field(None, max_length=4000)
 
 
 def baseline_review(run):
@@ -47,11 +47,25 @@ def baseline_review(run):
     return None
 
 
+async def authorize_stream(ws):
+    """Check the subscriber's own session, even when called by another task."""
+    if not auth.shared():
+        return
+    account = auth.authenticate(ws).account
+    token = auth.current.set(account)
+    try:
+        async with database.async_session() as db:
+            await require_case(db, ws.state.case_id)
+    finally:
+        auth.current.reset(token)
+
+
 async def deliver(ws, payload):
     if ws.state.run_id and ws.state.run_id != payload["run_id"]:
         return
     if ws.state.run_id and payload["sequence"] <= ws.state.cursor:
         return
+    await authorize_stream(ws)
     await asyncio.wait_for(ws.send_json(payload), timeout=2)
     ws.state.cursor = payload["sequence"]
 
@@ -64,30 +78,45 @@ async def broadcast_event(case_id: str, event: CourtEvent):
         except Exception:
             if ws in _connections.get(case_id, []):
                 _connections[case_id].remove(ws)
+                if auth.shared():
+                    await deny_stream(ws)
+
+
+async def deny_stream(ws):
+    auth.log.info("operation=stream status=denied")
+    try:
+        await ws.close(code=1008)
+    except (RuntimeError, OSError):
+        pass
 
 
 @router.websocket("/{case_id}/ws")
 async def court_websocket(websocket: WebSocket, case_id: str, run_id: str | None = None, after: int = 0):
-    if websocket.headers.get("origin") not in DEMO_ORIGINS or after < 0:
-        await websocket.close(code=1008)
-        return
-    async with database.async_session() as db:
-        try:
-            if run_id:
-                await decision_record.find_run(db, case_id, run_id)
-            else:
-                await require_case(db, case_id)
-        except HTTPException:
-            await websocket.close(code=1008)
-            return
+    if not auth.trusted(websocket) or after < 0:
+        return await deny_stream(websocket)
+    context = None
     websocket.state.lock = asyncio.Lock()
+    websocket.state.case_id = case_id
     websocket.state.run_id = run_id
     websocket.state.cursor = after
     try:
-        # Subscribe before loading the snapshot. The same lock orders replay and live sends.
+        if auth.shared():
+            account = auth.authenticate(websocket).account
+            context = auth.current.set(account)
+        # Subscribe before loading events. The same lock orders replay and live sends.
         async with websocket.state.lock:
-            await websocket.accept()
+            async with database.async_session() as db:
+                if run_id:
+                    await decision_record.find_run(db, case_id, run_id)
+                else:
+                    await require_case(db, case_id)
+            if auth.shared() and (len(_connections.get(case_id, [])) >= 4
+                                  or sum(map(len, _connections.values())) >= 32):
+                raise HTTPException(429)
             _connections.setdefault(case_id, []).append(websocket)
+            await websocket.accept()
+            auth.log.info("operation=stream actor=%s org=%s status=accepted",
+                          auth.actor().user_id, auth.actor().organization_id)
             if run_id:
                 async with database.async_session() as db:
                     run = await decision_record.find_run(db, case_id, run_id)
@@ -95,10 +124,23 @@ async def court_websocket(websocket: WebSocket, case_id: str, run_id: str | None
                 for n, event in enumerate(saved, 1):
                     await deliver(websocket, {**event, "sequence": n})
         while True:
-            await websocket.receive_text()
+            if not auth.shared():
+                await websocket.receive_text()
+                continue
+            try:
+                message = await asyncio.wait_for(websocket.receive(), timeout=5)
+                if message["type"] == "websocket.disconnect":
+                    break
+                raise HTTPException(403)  # Shared streams are receive-only for clients.
+            except TimeoutError:
+                await authorize_stream(websocket)
+    except HTTPException:
+        await deny_stream(websocket)
     except (WebSocketDisconnect, TimeoutError, OSError):
         pass
     finally:
+        if context is not None:
+            auth.current.reset(context)
         connections = _connections.get(case_id, [])
         if websocket in connections:
             connections.remove(websocket)
@@ -221,7 +263,7 @@ async def list_runs(case_id: str, db: AsyncSession = Depends(get_db)):
     records = (await db.scalars(runs.runs(case_id).options(load_only(*columns)))).all()
     # Descending insertion sequence breaks timestamp ties. At most one trial can run.
     latest = next((r.run_id for r in records if r.status == "COMPLETED"), None)
-    legacy = (await db.scalars(select(VerdictDB).where(
+    legacy = [] if auth.shared() else (await db.scalars(select(VerdictDB).where(
         VerdictDB.case_id == case_id,
         ~VerdictDB.verdict_id.in_(select(CourtRunDB.verdict_id).where(CourtRunDB.verdict_id.is_not(None))),
     ).order_by(VerdictDB.created_at.desc(), VerdictDB.verdict_id.desc()))).all()
@@ -279,6 +321,58 @@ async def get_verdict(case_id: str, db: AsyncSession = Depends(get_db)):
             "verdict_id": run.verdict_id if run else data["verdict_id"],
             "graph": data.get("graph_data"), "report": data.get("report"),
             "verdict": data["verdict"], "historical_details": data.get("historical_details")}
+
+
+class Assignment(BaseModel):
+    reviewer_id: str | None = Field(pattern=auth.IDENTIFIER)
+
+
+@router.post("/{case_id}/runs/{run_id}/reviewer")
+async def assign_reviewer(case_id: str, run_id: str, req: Assignment, db: AsyncSession = Depends(get_db)):
+    if not auth.shared():
+        raise HTTPException(404)
+    case = await require_case(db, case_id)
+    run, _ = await runs.current_result(db, case)
+    if case.state != "VERDICT_READY" or run.run_id != run_id:
+        raise HTTPException(409, "Select the current unreviewed result.")
+    if req.reviewer_id is not None:
+        reviewer = auth.directory().get(req.reviewer_id)
+        if not reviewer or reviewer.organization_id != case.organization_id or reviewer.role != "REVIEWER":
+            raise HTTPException(404, "Reviewer unavailable.")
+    # Check the latest attempt at write time, including a concurrent same-version rerun.
+    latest = runs.runs(case_id).with_only_columns(CourtRunDB.run_id).limit(1).scalar_subquery()
+    ready = select(CaseDB.case_id).where(CaseDB.case_id == case_id, CaseDB.version == run.version,
+                                       CaseDB.state == "VERDICT_READY").exists()
+    changed = await db.execute(update(CaseAccessDB).where(
+        CaseAccessDB.case_id == case_id, CaseAccessDB.owner_id == auth.actor().user_id,
+        ready, latest == run_id).values(reviewer_id=req.reviewer_id, run_id=run_id if req.reviewer_id else None)
+        .execution_options(synchronize_session=False))
+    if not changed.rowcount:
+        raise HTTPException(409, "Refresh the current review.")
+    db.add(runs.audit(run, "REVIEW_ASSIGNED" if req.reviewer_id else "REVIEW_REVOKED",
+                      reviewer_id=req.reviewer_id))
+    await db.commit()
+    return {"reviewer_id": req.reviewer_id}
+
+
+@router.get("/reviews/pending")
+async def pending_reviews(db: AsyncSession = Depends(get_db)):
+    """Expose only the decision under review. No original input, history, reports or traces."""
+    if not auth.shared():
+        raise HTTPException(404)
+    query = auth.case_scope(review=True).join(CourtRunDB, CourtRunDB.run_id == CaseAccessDB.run_id).where(
+        CourtRunDB.case_id == CaseDB.case_id, CourtRunDB.owner_id == CaseDB.created_by,
+        CourtRunDB.status == "COMPLETED", CourtRunDB.version == CaseDB.version
+    ).with_only_columns(CaseDB.title, CourtRunDB).order_by(CourtRunDB.id).limit(20)
+    items = []
+    for title, run in await db.execute(query):
+        verdict = json.loads(run.snapshot_json)["verdict"]
+        decision = json.loads(run.input_json)
+        items.append(dict(title=title, case_id=run.case_id, run_id=run.run_id, version=run.version,
+                          problem=decision["problem"], proposal=decision["proposed_decision"],
+                          verdict_id=run.verdict_id, recommendation=verdict["verdict"],
+                          rationale=verdict["summary_verdict_rationale"]))
+    return items
 
 
 @router.post("/{case_id}/review")

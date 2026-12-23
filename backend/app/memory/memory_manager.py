@@ -80,6 +80,12 @@ class KnowledgeDocument(BaseModel):
     tenant_id: str = "default_tenant"
 
 
+def _local_only():
+    from app.config import settings
+    if settings.ACCESS_MODE == "shared":
+        raise PermissionError("Global memory is unavailable in shared mode.")
+
+
 class MemoryManager:
     """
     Unified manager for Case, Session, and Knowledge Memory stores.
@@ -90,6 +96,7 @@ class MemoryManager:
         self._knowledge_stores: Dict[str, List[KnowledgeDocument]] = {}
 
     def get_or_create_case_memory(self, case_id: str, tenant_id: str = "default_tenant") -> CaseMemory:
+        _local_only()
         key = f"{tenant_id}:{case_id}"
         if key not in self._case_stores:
             self._case_stores[key] = CaseMemory(case_id=case_id, tenant_id=tenant_id)
@@ -114,6 +121,7 @@ class MemoryManager:
         mem.latest_verdict = verdict
 
     def add_session_turn(self, session_id: str, case_id: str, role: str, content: str, metadata: Optional[Dict[str, Any]] = None) -> None:
+        _local_only()
         if session_id not in self._session_stores:
             self._session_stores[session_id] = SessionMemory(session_id=session_id, case_id=case_id)
         turn = SessionTurn(
@@ -125,17 +133,20 @@ class MemoryManager:
         self._session_stores[session_id].turns.append(turn)
 
     def get_session_history(self, session_id: str) -> List[SessionTurn]:
+        _local_only()
         if session_id in self._session_stores:
             return self._session_stores[session_id].turns
         return []
 
     def add_knowledge_doc(self, doc: KnowledgeDocument) -> None:
+        _local_only()
         tenant = doc.tenant_id
         if tenant not in self._knowledge_stores:
             self._knowledge_stores[tenant] = []
         self._knowledge_stores[tenant].append(doc)
 
     def search_knowledge(self, query: str, tenant_id: str = "default_tenant", limit: int = 5) -> List[KnowledgeDocument]:
+        _local_only()
         docs = self._knowledge_stores.get(tenant_id, [])
         query_words = set(query.lower().split())
         scored_docs = []

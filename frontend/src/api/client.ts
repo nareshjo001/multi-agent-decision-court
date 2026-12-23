@@ -1,13 +1,42 @@
-import axios from 'axios';
+import http from 'axios';
 import { CaseResponse, VerdictData, ScenarioChange, ScenarioList, Scenario, DraftInput, GraphData, Portfolio, RunSummary, Trial, AuditEntry } from '../types';
 
 const env = (import.meta as ImportMeta & {env?: Record<string, string>}).env;
-const origin = (env?.VITE_API_ORIGIN || 'http://localhost:8000').replace(/\/$/, '');
+export const secureOrigin = typeof window !== 'undefined' && window.location.protocol === 'https:';
+const origin = secureOrigin ? window.location.origin : (env?.VITE_API_ORIGIN || 'http://localhost:8000').replace(/\/$/, '');
 const API_BASE = origin + '/api';
-const wsOrigin = (env?.VITE_WS_ORIGIN || origin.replace(/^http/, 'ws')).replace(/\/$/, '');
+const wsOrigin = secureOrigin ? origin.replace(/^https/, 'wss') :
+  (env?.VITE_WS_ORIGIN || origin.replace(/^http/, 'ws')).replace(/\/$/, '');
+export type Profile = {authenticated:boolean; user_id:string; organization_id:string; role:'ANALYST'|'REVIEWER';
+  context:string; remaining_seconds:number};
+export type ReviewItem = {case_id:string; run_id:string; verdict_id:string; version:number; title:string;
+  problem:string; proposal:string; recommendation:string; rationale:string};
+const axios = http.create();
+if (secureOrigin) {
+  axios.interceptors.response.use(response => response, error => {
+    if (error.response?.status === 401) window.dispatchEvent(new Event('court-expired'));
+    return Promise.reject(error);
+  });
+}
 const trialPath = (id: string, run: string) => API_BASE + '/cases/' + id + '/runs/' + run;
 
 export const apiClient = {
+  async profile(): Promise<Profile> {
+    const profile = (await axios.get<Profile>(API_BASE + '/auth/me')).data;
+    if (profile.authenticated) axios.defaults.headers.common['X-Court-Context'] = profile.context;
+    return profile;
+  },
+  async login(user_id:string, access_key:string) {
+    if (!secureOrigin) throw new Error('HTTPS required');
+    await axios.post(API_BASE + '/auth/login', {user_id, access_key});
+  },
+  async logout() { await axios.post(API_BASE + '/auth/logout'); },
+  async assign(id:string, run:string, reviewer_id:string | null) {
+    await axios.post(trialPath(id,run) + '/reviewer', {reviewer_id});
+  },
+  async pending(): Promise<ReviewItem[]> {
+    return (await axios.get(API_BASE + '/cases/reviews/pending')).data;
+  },
   async portfolio(offset: number, limit: number): Promise<Portfolio> {
     return (await axios.get(API_BASE + '/cases', {params: {summary: true, offset, limit}})).data;
   },
