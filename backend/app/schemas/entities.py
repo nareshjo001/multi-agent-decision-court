@@ -63,7 +63,22 @@ class Claim(BaseModel):
 
 
 # Module 12: Assumption Auditor
+class DependencyDecision(BaseModel):
+    """A versioned reviewer decision. Only the server creates these records."""
+    action: str
+    reason: str
+    scope: str
+    reviewer: str
+    version: int
+    evidence_id: Optional[str] = None
+    line: Optional[int] = None
+    snapshot: Optional[str] = None
+    content_hash: Optional[str] = None
+
+
 class Assumption(BaseModel):
+    confirmed_once: bool = False
+    decision: Optional[DependencyDecision] = None
     assumption_id: str = Field(default_factory=lambda: generate_id("A"))
     statement: str
     is_explicit: bool = True

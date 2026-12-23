@@ -245,9 +245,19 @@ def draft_adr(case, verdict):
         lines.extend(f"  - {gap}" for gap in row["gaps"])
         lines.extend(f"  - Context · {n['evidence_id']} line {n['line']} · {n['quote']}"
                      for n in row.get("context", []))
+    if review.get("obligations"):
+        lines.append("## Decision dependencies")
+        for item in review["obligations"]:
+            lines.append(f"- {item['statement']} · {item['status']} · {item['assumption_id']}")
+            lines.append("  - " + item["reason"])
+            if decision := item.get("decision"):
+                lines.append(f"  - Reviewed by {decision['reviewer']} in version {decision['version']}")
+            if ref := item["citation"]:
+                lines.append(f"  - {ref['evidence_id']} line {ref['line']} · {ref['quote']} · Snapshot {ref['snapshot']}")
     lines.extend(["## Alternatives", *["- " + a for a in (review["alternatives"] or ["None supplied"])],
                   "## Strongest objection", review["objection"], "## Sources"])
     used = {r["evidence_id"] for row in review["checks"] for r in row["citations"]}
+    used.update(a["citation"]["evidence_id"] for a in review.get("obligations", []) if a["citation"])
     for item in case.evidence:
         m = item.metadata
         note = "Cited" if item.evidence_id in used else "Unverified candidate only"

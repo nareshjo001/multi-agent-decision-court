@@ -55,7 +55,18 @@ export interface ClaimItem {
   is_core_decision_claim: boolean;
 }
 
+export interface Obligation {
+  assumption_id: string;
+  statement: string;
+  status: string;
+  reason: string;
+  blocking: boolean;
+  citation?: {evidence_id: string; line: number; quote: string; snapshot: string} | null;
+  decision?: {action: string; version: number; reason: string} | null;
+}
+
 export interface AssumptionItem {
+  decision?: Obligation['decision'];
   assumption_id: string;
   statement: string;
   is_explicit: boolean;
@@ -202,6 +213,7 @@ export type Scenario = {scenario_id: string; change: ScenarioChange; input: Deci
   result: {graph_data: GraphData; verdict: VerdictData; report: {markdown_content: string}}};
 
 export interface ReviewState {
+  obligations?: Obligation[];
   route?: string;
   selected_option?: string;
   next_check?: string;

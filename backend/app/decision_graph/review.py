@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from app.decision_graph.checks import Check, assess, normalize_limit, quantity, LIMIT, support_scope
 from app.intake import informational
+from app.decision_graph.obligations import resolve
 from app.decision_graph.graph_engine import DecisionGraph
 from app.decision_graph.context import ContextSelector
 from app.schemas.entities import AgentFinding
@@ -31,6 +32,7 @@ class GraphReview:
                 self.errors.append(f"Unresolved source for {claim.claim_id}. Confirm the selected excerpts.")
         self.findings = []
         self.calls = []
+        self.obligations = resolve(case)
         self.court = {}
         self.cached = {}
         self.packets = {}
@@ -154,12 +156,12 @@ class GraphReview:
 
     def state(self):
         return {"case_id": self.case.case_id, "version": self.case.version, "run_id": self.run_id,
-                "selection": self.selection, "calls": self.calls, "checks": self.rows, "errors": self.errors, **self.court}
+                "obligations": self.obligations, "selection": self.selection, "calls": self.calls, "checks": self.rows, "errors": self.errors, **self.court}
 
     def decide(self, verdict):
         if self.errors:
             raise ValueError("Incomplete review cannot be signed off")
-        outcome = recommend(self.case, self.rows)
+        outcome = recommend(self.case, self.rows, self.obligations)
         if self.court:
             from app.orchestration.options import apply_tradeoffs
             apply_tradeoffs(self, outcome)
@@ -302,7 +304,9 @@ def shortlist(rows, names, priority=""):
     return best
 
 
-def recommend(case, rows):
+def recommend(case, rows, obligations=None):
+    if obligations is None:
+        obligations = resolve(case)
     rows = sorted(rows, key=lambda r: (not r["hard"], not r["conflict"], r["label"].casefold(), r["target_id"]))
     hard_fail = [r for r in rows if r["hard"] and r["status"] == "UNSATISFIED"]
     missing = [r for r in rows if (r["hard"] or r["kind"] == "claim")
@@ -310,8 +314,7 @@ def recommend(case, rows):
     soft = [r for r in rows if not r["hard"] and r["kind"] == "requirement" and r["status"] != "SATISFIED"]
     unknown = [r["label"] + " — " + r["reason"] for r in rows if r["status"] == "UNKNOWN" or r["conflict"]]
     dependencies = list(dict.fromkeys([s for s in case.known_gaps if not informational(s)] +
-                                      [a.statement for a in case.assumptions
-                                       if a.criticality > 0 or a.dependent_claim_ids]))
+                                      [a["statement"] for a in obligations if a["blocking"]]))
     unknown.extend(dependencies)
     if not case.claims:
         unknown.append("No decisive claim was identified.")
@@ -326,6 +329,10 @@ def recommend(case, rows):
     alternatives = sorted((a.title for a in case.alternatives), key=str.casefold)
     eligible = shortlist(rows, ["Current", *alternatives], case.comparison_priority)
     simpler = eligible[0] if len(eligible) == 1 else None
+    if simpler in alternatives:
+        # The proposal stays blocked. Only a separately measured, passing option may proceed.
+        proposal_only = {item["statement"] for item in obligations if item["status"] == "proposal-only"}
+        dependencies = [d for d in dependencies if d not in proposal_only or d in case.known_gaps]
     benefit = any((r["kind"] == "claim" or r["hard"]) and readings(r, "Current")
                   and comparable(readings(r, "Current") + readings(r, "Proposal"))
                   and all(not c["meets"] for c in readings(r, "Current")) for r in rows)
@@ -404,7 +411,7 @@ def recommend(case, rows):
         action = "Repeat the comparison under peak load and monitor the hard limits."
     if status == "INSUFFICIENT_EVIDENCE" and dependencies and not missing:
         objection = reason = "Unverified dependency — " + dependencies[0]
-        action = "Verify this condition or explain why it is nonblocking."
+        action = "Link current evidence covering the full dependency or document a change of scope."
         feasibility = "UNCERTAIN"
         feasible_reason = reason
     return dict(outcome=status, label=label, reason=reason, feasibility=feasibility,

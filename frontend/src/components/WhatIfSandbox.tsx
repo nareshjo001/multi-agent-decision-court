@@ -36,7 +36,11 @@ function Comparison({scenario}: {scenario: Scenario}) {
     <h4 className="font-semibold">Remaining uncertainty</h4>
     {verdict.missing_information.length ? verdict.missing_information.map((gap,i) => <p className="text-sm text-amber-200" key={i}>{gap}</p>) :
       <p className="text-sm">No unresolved measurement gaps reported.</p>}
-    {input.assumptions.map((a,i) => <p key={i} className="text-sm text-slate-300">Assumption to verify · {a.statement}</p>)}
+    {review?.obligations?.map(a => <p key={a.assumption_id} className="text-sm text-slate-300">
+      {a.statement} · {a.status} · {a.reason} {a.citation && <button className="underline"
+        onClick={() => setSource({id:a.citation!.evidence_id, line:a.citation!.line})}>Open line {a.citation.line}</button>}
+    </p>)}
+    {!review?.obligations && input.assumptions.map((a,i) => <p key={i} className="text-sm text-slate-300">Assumption to verify · {a.statement}</p>)}
     <details><summary className="cursor-pointer text-sm text-indigo-200">Hypothetical report</summary>
       <pre className="my-3 max-h-96 overflow-auto whitespace-pre-wrap text-xs">{result.report.markdown_content}</pre>
     </details>

@@ -60,6 +60,8 @@ def scenario_targets(case):
 def apply_change(baseline, change):
     """Apply one confirmed substitution, preserving measured conditions on the sources."""
     case = baseline.model_copy(deep=True)
+    for dependency in case.assumptions:
+        dependency.confirmed_once = True
     key = change.target_id
     target = next((t for t in scenario_targets(case) if t["target_id"] == key and t["kind"] == change.kind), None)
     if not target or change.original != target["original"] or change.units != target["units"]:
@@ -80,6 +82,9 @@ def apply_change(baseline, change):
         item = next(a for a in case.assumptions if a.assumption_id == key)
         if any(a.statement == value for a in case.assumptions):
             raise ValueError("Choose a distinct assumption.")
+        if item.criticality and informational(value):
+            raise ValueError("Retire a dependency only through a confirmed scope change.")
+        item.decision = None
         item.statement = value
         item.criticality = 0.0 if informational(value) else 1.0
     else:

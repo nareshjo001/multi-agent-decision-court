@@ -133,9 +133,23 @@ async def confirm_draft(case_id: str, req: Confirmation, db: AsyncSession = Depe
         raise HTTPException(409, "Draft or provider changed. Refresh before confirming.")
     if scope["mode"] == "LIVE" and not req.allow_live:
         raise HTTPException(409, "Explicit permission for live processing is required.")
+    # Older unconfirmed drafts may predate the confirmed_once marker. Recover
+    # obligations only from this case's last confirmed snapshot, without editing it.
+    if not case.confirmed:
+        previous = await db.scalar(select(CaseVersionDB.snapshot_json).where(
+            CaseVersionDB.case_id == case_id, CaseVersionDB.change_summary == "DRAFT_CONFIRMED",
+            CaseVersionDB.version < case.version).order_by(CaseVersionDB.version.desc()).limit(1))
+        if previous:
+            known = {a.assumption_id: a for a in case.assumptions}
+            for old in DecisionCase.model_validate_json(previous).assumptions:
+                if old.assumption_id in known:
+                    known[old.assumption_id].confirmed_once = True
+                elif old.criticality or old.dependent_claim_ids:
+                    old.confirmed_once = True
+                    case.assumptions.append(old)
     original_links = {(c.claim_id, eid) for c in case.claims for eid in c.source_evidence_ids}
     try:
-        confirm(case, req)
+        confirm(case, req, actor().user_id)
     except Rejected as exc:
         raise HTTPException(422, str(exc)) from exc
     rejected = await db.scalars(select(AuditLogDB.details).where(
@@ -217,6 +231,9 @@ async def upload_document(
                 "evidence_items_added": 0}
     if snapshot and snapshot != digest:
         raise HTTPException(409, "The source changed after preview.")
+    if case.confirmed:
+        for dependency in case.assumptions:
+            dependency.confirmed_once = True
     case.exclusions = []
     if replace_id:
         items[0].metadata["replaces"] = replace_id

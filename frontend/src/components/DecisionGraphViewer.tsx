@@ -21,6 +21,7 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
   const impact = review?.impact;
   const affected = new Set(impact?.baseline ? impact.affected : []);
   const edges = graph.edges.filter(e => [e.source,e.target].includes(node.id));
+  const dependency = review?.obligations?.find(a => a.assumption_id === node.id);
   const row = review?.checks.find(c => c.target_id === node.id);
   const selection = review?.selection?.[node.id];
   const dispute = review?.disputes?.find(d => d.target_id === node.id);
@@ -82,6 +83,14 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
           <h3 id="node-heading" tabIndex={-1} className="my-2 text-lg font-semibold">{node.label}</h3>
           {row && <p>{row.status} · {review?.label || 'Review incomplete'}</p>}
           {review?.reason && <p className="mt-2 text-slate-300">{review.reason}</p>}
+          {dependency && <div className="space-y-2 text-sm">
+            <strong>Dependency · {dependency.status}</strong>
+            <p>{dependency.reason}</p>
+            {dependency.citation && <button className={link}
+              onClick={() => onEvidence(dependency.citation!.evidence_id, dependency.citation!.line)}>
+              Open proof · line {dependency.citation.line} · {dependency.citation.quote}
+            </button>}
+          </div>}
           {node.node_type === 'EVIDENCE' && <button className={link} onClick={() => onEvidence(node.id)}>Open excerpt</button>}
         </div>
         {row && <div className="space-y-3">

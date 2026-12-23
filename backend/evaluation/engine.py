@@ -61,10 +61,31 @@ def local_answer(state):
     refs = sorted({f"{c['evidence_id']}:{c['location']['quote_line']}"
                    for row in state["checks"] for c in row["citations"]} |
                   {f"{c['evidence_id']}:{c['line']}"
-                   for row in state["checks"] for c in row["context"]})
+                   for row in state["checks"] for c in row["context"]} |
+                  {f"{ref['evidence_id']}:{ref['line']}"
+                   for item in state.get("obligations", []) if (ref := item["citation"])})
     return dict(action=state["outcome"], option=state.get("selected_option_id"), citations=refs,
                 reason=state["reason"], risk=state["objection"], alternative=state["alternatives"],
                 unknowns=state["unknowns"], next_test=state["next_check"], reversal=state["reversal"])
+
+
+def supported_numbers(packet, draft, local):
+    """Only allow new numeric reasoning as verbatim, subject-qualified observations."""
+    import re
+    # A verified explanation can be replayed without treating generated prose as fact.
+    if draft == local:
+        return True
+    for field in ("reason", "risk", "alternative", "unknowns", "next_test", "reversal"):
+        value = draft.get(field, "")
+        for text in value if isinstance(value, list) else [value]:
+            if not re.search(r"\d", str(text)):
+                continue
+            ref = re.fullmatch(r"(.+) \(([^:()]+):([1-9]\d*)\)", str(text))
+            if not ref or f"{ref[2]}:{ref[3]}" not in draft["citations"]:
+                return False
+            if packet["sources"][ref[2]][int(ref[3])-1] != ref[1]:
+                return False
+    return True
 
 
 def checked(p, raw, local):
@@ -72,9 +93,26 @@ def checked(p, raw, local):
     # only when its citations resolve to checked lines and the option and action agree.
     result = dict(local, method="C", calls=[], depends_on="A", fallback=True)
     a, b = raw["answer"], local["answer"]
-    if a and b and (a["action"], a["option"]) == (b["action"], b["option"]):
+    if a and b:
         refs = set(a["citations"])
-        if refs and refs <= references(p) & set(b["citations"]):
+        verified = set(b["citations"])
+        extra = (refs & references(p)) - verified
+        if extra:
+            # Independently recheck the approved packet. A draft cannot extend the
+            # evidence set or supply an obligation missing from the confirmed case.
+            from app.decision_graph.obligations import resolve
+            from app.decision_graph.checks import assess
+            case = as_case(p)
+            rechecked = {f"{ref['evidence_id']}:{ref['line']}" for item in resolve(case)
+                         if (ref := item["citation"])}
+            for target in [*case.claims, *case.requirements]:
+                check = assess(case, "draft-check", target, case.evidence)
+                rechecked.update(f"{c.evidence_id}:{c.location['quote_line']}" for c in check.citations)
+            result["additional_references"] = {ref: "review required" if ref in rechecked
+                                               else "unsupported" for ref in sorted(extra)}
+        if (refs and refs == verified and refs <= references(p)
+                and (a["action"], a["option"]) == (b["action"], b["option"])
+                and supported_numbers(p, a, b)):
             result.update(fallback=False, advice=[a])
     result["ms"] = round(raw["ms"] + local["ms"], 3)
     return result

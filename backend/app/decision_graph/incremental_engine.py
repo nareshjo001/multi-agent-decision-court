@@ -60,7 +60,7 @@ def find_downstream_affected_nodes(graph: DecisionGraph, changed_node_ids: List[
 
 
 # Bump these when the deterministic rules or prompt templates change.
-POLICY_VERSION = "measurement-and-tradeoffs-3"
+POLICY_VERSION = "measurement-and-dependencies-4"
 PROMPT_VERSION = "technical-review-2"
 
 
@@ -95,9 +95,15 @@ def dependencies(review, provider):
     edges["preferences"].append("comparisons")
     inputs["options"] = sorted([a.alt_id, a.title] for a in case.alternatives)
     targets = {**review.claims, **review.reqs}
-    for item in case.assumptions:
-        inputs[item.assumption_id] = digest(item.model_dump(mode="json"))
-        edges[item.assumption_id].extend(item.dependent_claim_ids or targets.keys())
+    for item, record in zip(case.assumptions, review.obligations):
+        key = item.assumption_id
+        inputs[key] = digest([item.model_dump(mode="json"), record["status"], record["citation"]])
+        if ref := record["citation"]:
+            edges[ref["evidence_id"]].append(key)
+        if set(item.dependent_claim_ids) - targets.keys():
+            covered = False
+        edges[key].extend(item.dependent_claim_ids or targets.keys())
+        edges[key].append("policy")
     for key, target in targets.items():
         selection = review.selection[key]
         if selection["gaps"] or any(e["reason"] == "context budget" for e in selection["excluded"]):

@@ -35,7 +35,7 @@ class ReviewPlan:
         self.profile = RiskAnalystAgent.exposure(case)
         self.court = review.court
         self.court.update(route=self.mode, tasks=self.tasks, options=[], disputes=[], suggestions=[], critical_gaps=[],
-                          opinions=[], open_assumptions=[a.statement for a in case.assumptions],
+                          opinions=[], open_assumptions=[a["statement"] for a in review.obligations if a["blocking"]],
                           complexity_reason=case.complexity_reason, priority=case.comparison_priority,
                           material=bool(case.complexity_reason or case.risks or case.alternatives or
                                         (self.profile and re.search(
@@ -217,9 +217,9 @@ class ReviewPlan:
             for target, text in batch or []:
                 self.court["opinions"].append(dict(role=role, target=target, status="UNVERIFIED", text=text))
                 self.note(role, target, text, "UNVERIFIED")
-        for a in self.case.assumptions:
-            if a.criticality >= 0.75 or a.dependent_claim_ids:
-                self.court["critical_gaps"].append("Verify the decision dependency: " + a.statement)
+        for item in self.review.obligations:
+            if item["blocking"] and item["status"] != "proposal-only":
+                self.court["critical_gaps"].append("Verify the decision dependency: " + item["statement"])
 
     async def execute(self, emit):
         from app.orchestration.court_orchestrator import CourtExecutionResult

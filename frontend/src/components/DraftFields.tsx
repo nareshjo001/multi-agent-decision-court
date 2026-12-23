@@ -27,14 +27,14 @@ function fromDraft(d: DecisionCaseData): FormState {
     hard_requirements: d.requirements.filter(r => r.is_critical).map(r => r.description).join('\n'),
     requirements: d.requirements.filter(r => !r.is_critical).map(r => r.description).join('\n'),
     constraints: d.constraints.map(c => c.description).join('\n'),
-    assumptions: d.assumptions.map(a => a.statement).join('\n'),
+    assumptions: '',
     alternatives: d.alternatives.map(a => a.title).join('\n'),
     known_gaps: d.known_gaps?.join('\n'), claims: d.claims.map(c => c.statement).join('\n'),
   };
 }
 
-export function DraftFields({ form, change, inferred = [], compact = false }: {
-  compact?: boolean;
+export function DraftFields({ form, change, inferred = [], compact = false, adding = false }: {
+  compact?: boolean; adding?: boolean;
   form: FormState; change: (data: FormState) => void; inferred?: string[];
 }) {
   return <div className="grid gap-4 sm:grid-cols-2">
@@ -42,7 +42,7 @@ export function DraftFields({ form, change, inferred = [], compact = false }: {
       if (compact && !['problem','proposed_decision','workload','claims','hard_requirements'].includes(key)) return null;
       const required = key === 'problem' || key === 'proposed_decision';
       return <label key={key} className={'text-sm text-slate-300 ' + (key === 'claims' ? 'sm:col-span-2' : '')}>
-        {labels[key]}{required && ' *'}
+        {adding && key === 'assumptions' ? 'New assumptions' : labels[key]}{required && ' *'}
         {inferred.includes(key) && <span className="ml-2 text-amber-300">Suggested · verify</span>}
         <textarea className={inputStyle} value={form[key] ?? ''} required={required}
           rows={lists.has(key) ? 3 : 2}
@@ -61,11 +61,24 @@ export function ProviderBanner({ scope }: {scope: ProviderScope}) {
   </div>;
 }
 
+type ProofEdit = {
+  action?: 'confirm' | 'retire' | 'reopen' | 'proposal_only';
+  reason?: string;
+  evidence_id?: string;
+  line?: number;
+  statement?: string;
+};
+
 export function ReviewDraft({ item, scope, onConfirmed }: {
   item: CaseResponse; scope: ProviderScope; onConfirmed: () => void;
 }) {
   const d = item.data;
   const [form, setForm] = useState(() => fromDraft(d));
+  const [proof, setProof] = useState<Record<string, ProofEdit>>({});
+  function updateProof(id: string, edit: ProofEdit) {
+    setProof(previous => ({...previous, [id]: {...previous[id], ...edit}}));
+    setConsent(false);
+  }
   const [included, setIncluded] = useState<string[]>(() => d.confirmed &&
     (Object.keys(scope) as (keyof ProviderScope)[]).every(k => d.provider_scope?.[k] === scope[k]) ? d.included_evidence_ids :
     scope.mode === 'DEMO' && d.included_evidence_ids?.length ? d.included_evidence_ids :
@@ -91,6 +104,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
     setConsent(false);
     if (d.confirmed) {
       setForm(fromDraft(d));
+      setProof({});
       setLinks(d.claims.map(c => c.source_evidence_ids ?? []));
       setIncluded(d.included_evidence_ids);
     } else {
@@ -113,14 +127,25 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
     setBusy(true);
     try {
       await apiClient.confirm(item.case_id, {
-        version: item.version, edits: toDraft(form), included_evidence_ids: included,
+        version: item.version, included_evidence_ids: included,
+        edits: {...toDraft(form), assumptions: [
+          ...d.assumptions.map(a => proof[a.assumption_id]?.statement?.trim() || a.statement),
+          ...splitLines(form.assumptions),
+        ]},
+        assumption_ids: [...d.assumptions.map(a => a.assumption_id), ...splitLines(form.assumptions).map(() => null)],
+        dependency_reviews: d.assumptions.flatMap(({assumption_id}) => {
+          const edit = proof[assumption_id];
+          return edit?.action ? [{assumption_id, action: edit.action, reason: edit.reason,
+            evidence_id: edit.evidence_id, line: edit.line}] : [];
+        }),
         provider_scope: scope, allow_live: consent, review_mode: route,
         comparison_priority: priority, complexity_reason: complexity,
         claim_sources: claims.map((_, i) => (links[i] ?? []).filter(id => included.includes(id))),
       });
       onConfirmed();
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Could not confirm this version.');
+      const detail = err.response?.data?.detail;
+      setError(typeof detail === 'string' ? detail : 'Check the assumption, proof and scope fields.');
     } finally { setBusy(false); }
   }
   return <form className="space-y-6 rounded-2xl border border-slate-800 bg-slate-900 p-6" onSubmit={confirm}>
@@ -147,7 +172,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
     <p className="text-sm text-slate-300">Unresolved assumptions and gaps block approval.
       For a nonblocking note, use “Informational: note because reason”. For a support charge,
       specify “Monthly cost including support &lt;= $10” or “Monthly cost excluding support &lt;= $10”.</p>
-    <DraftFields form={form} change={updateForm} inferred={d.inferred_fields}/>
+    <DraftFields form={form} change={updateForm} inferred={d.inferred_fields} adding={!!d.assumptions.length}/>
     {(!form.target_metric?.trim() || !form.workload?.trim()) &&
       <p className="text-sm text-amber-300">If performance determines this choice, specify the target and workload. You can continue with these unknown.</p>}
     <h3 className="font-semibold">Include in this review · {selected.length} of {d.evidence.length} excerpts</h3>
@@ -163,6 +188,61 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       <pre className="mt-3 max-h-52 overflow-auto whitespace-pre-wrap text-xs">{e.content}</pre>
     </details>)}
     {!selected.length && <p className="text-sm text-amber-300">Without a selected source, the result will be insufficient evidence.</p>}
+    {!!d.assumptions.length && <section className="space-y-3">
+      <h3 className="font-semibold">Decision dependencies</h3>
+      <p className="text-sm text-slate-300">Existing assumptions stay with the case. A full audit can support an exact statement.
+        For other wording, link a verified line and explain who or what it covers. Retiring a dependency requires a change of scope.</p>
+      {d.assumptions.map(a => {
+        const id = a.assumption_id;
+        const edit = proof[id] || {};
+        const source = selected.find(e => e.evidence_id === edit.evidence_id);
+        return <fieldset key={id} className="space-y-3 rounded-lg border border-slate-700 p-4 text-sm">
+          <legend className="text-xs text-indigo-200">{id}</legend>
+          <label className="block">Dependency statement
+            <input className={inputStyle} required pattern=".*\S.*" value={edit.statement ?? a.statement}
+              onChange={e => updateProof(id, {statement: e.target.value})}/>
+          </label>
+          {a.decision && <p className="text-slate-300">Last review · v{a.decision.version} · {a.decision.reason}</p>}
+          <label className="block">Evidence decision
+            <select className={inputStyle} value={edit.action ?? ''}
+              onChange={e => updateProof(id, {action: (e.target.value || undefined) as ProofEdit['action'],
+                evidence_id: undefined, line: undefined, reason: ''})}>
+              <option value="">Recheck existing evidence</option>
+              <option value="confirm">Confirm a source line</option>
+              <option value="reopen">Reopen for fresh proof</option>
+              <option value="proposal_only">Limit this blocker to the proposal</option>
+              <option value="retire">Retire after changing scope</option>
+            </select>
+          </label>
+          {edit.action === 'confirm' && <>
+            <label className="block">Approved excerpt
+              <select aria-label="Approved excerpt" required className={inputStyle} value={source?.evidence_id ?? ''}
+                onChange={e => updateProof(id, {evidence_id: e.target.value, line: undefined})}>
+                <option value="">Choose an included excerpt</option>
+                {selected.map(e => <option key={e.evidence_id} value={e.evidence_id}>{e.source_reference}</option>)}
+              </select>
+            </label>
+            {source && <label className="block">Supporting line
+              <select aria-label="Supporting line" required className={inputStyle} value={edit.line ?? ''}
+                onChange={e => updateProof(id, {line: Number(e.target.value) || undefined})}>
+                <option value="">Choose the exact line</option>
+                {source.content.split(/\r?\n/).map((text, index) => {
+                  const line = (source.metadata.line_start || 1) + index;
+                  return text.trim() && <option key={line} value={line}>{line} · {text.slice(0, 110)}</option>;
+                })}
+              </select>
+            </label>}
+          </>}
+          {(edit.action === 'confirm' || edit.action === 'retire' || edit.action === 'proposal_only') && <label className="block">
+            {edit.action === 'confirm' ? 'Why this line covers the whole dependency' :
+              edit.action === 'proposal_only' ? 'Why the alternatives are independent of this blocker' :
+              'Why the new scope no longer depends on this'}
+            <textarea className={inputStyle} required minLength={10} maxLength={500} value={edit.reason ?? ''}
+              onChange={e => updateProof(id, {reason: e.target.value})}/>
+          </label>}
+        </fieldset>;
+      })}
+    </section>}
     {claims.map((text, i) => <div key={i} id={'claim-input-' + d.claims[i]?.claim_id} tabIndex={-1} className="space-y-2 rounded-lg bg-slate-950 p-4 text-sm">
       <div className="text-xs uppercase text-indigo-300">{d.claims[i]?.origin || 'supplied'} {d.claims[i]?.source_line && ' · narrative line ' + d.claims[i].source_line}</div>
       <p>{text}</p>

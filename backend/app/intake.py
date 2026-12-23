@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.evidence.doc_ingestion import DocumentParser, Rejected, check_text
-from app.schemas.entities import Alternative, Assumption, Claim, DecisionCase, Requirement
+from app.schemas.entities import Alternative, Claim, DecisionCase, Requirement
 
 
 class Draft(BaseModel):
@@ -41,7 +41,18 @@ class Submission(Draft):
     raw_text: str | None = None
 
 
+class DependencyEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assumption_id: str
+    action: Literal["confirm", "retire", "reopen", "proposal_only"]
+    reason: str = Field("", max_length=500)
+    evidence_id: str | None = None
+    line: int | None = Field(None, ge=1)
+
+
 class Confirmation(BaseModel):
+    assumption_ids: list[str | None] | None = None
+    dependency_reviews: list[DependencyEdit] = Field(default_factory=list, max_length=128)
     model_config = ConfigDict(extra="forbid")
     version: int
     provider_scope: dict[str, str]
@@ -161,7 +172,8 @@ def informational(text):
     return bool(re.fullmatch(r"Informational: .+ because .+", text.strip(), re.I))
 
 
-def apply_fields(case, draft):
+def apply_fields(case, draft, assumption_ids=None):
+    from app.decision_graph.obligations import reconcile
     check_fields(draft)
     if not draft.problem or not draft.proposed_decision:
         raise Rejected("Supply a symptom and a proposed change.")
@@ -176,12 +188,11 @@ def apply_fields(case, draft):
     case.constraints = [Requirement(description=s, is_constraint=True, is_critical=True)
                         for s in draft.constraints]
     # Unclassified dependencies are unresolved until the reviewer explicitly records their impact.
-    case.assumptions = [Assumption(statement=s, criticality=0.0 if informational(s) else 1.0)
-                        for s in dict.fromkeys(draft.assumptions)]
+    case.assumptions = reconcile(previous[2], draft.assumptions, assumption_ids,
+                                 case.confirmed, informational)
     case.alternatives = [Alternative(title=s, description=s) for s in draft.alternatives]
     preserve_ids(previous[0], case.requirements, "description", "req_id")
     preserve_ids(previous[1], case.constraints, "description", "req_id")
-    preserve_ids(previous[2], case.assumptions, "statement", "assumption_id")
     preserve_ids(previous[3], case.alternatives, "title", "alt_id")
     case.known_gaps = list(dict.fromkeys(draft.known_gaps))
 
@@ -237,11 +248,16 @@ def as_draft(case):
     return Draft(**values)
 
 
-def confirm(case, req):
+def confirm(case, req, reviewer="local"):
+    from app.decision_graph.obligations import decision_scope, record_decisions
+    prior_scope = decision_scope(case)
+    if case.confirmed:
+        for item in case.assumptions:
+            item.confirmed_once = True
     fields = as_draft(case).model_dump()
     fields.update(req.edits.model_dump(exclude_unset=True))
     draft = Draft(**fields)
-    apply_fields(case, draft)
+    apply_fields(case, draft, req.assumption_ids)
     allowed = {e.evidence_id for e in case.evidence}
     selected = set(req.included_evidence_ids)
     if not selected <= allowed:
@@ -275,6 +291,7 @@ def confirm(case, req):
                 check_text(item.source_reference or "")
     case.claims = updated
     case.included_evidence_ids = sorted(selected)
+    record_decisions(case, req.dependency_reviews, prior_scope, reviewer)
     case.provider_scope = req.provider_scope
     case.comparison_priority = req.comparison_priority
     case.complexity_reason = req.complexity_reason.strip()

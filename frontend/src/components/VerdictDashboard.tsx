@@ -125,6 +125,13 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
             {verdict.review && <div className="mt-4 space-y-2 break-words text-sm">
               <p><strong>Challenge</strong> · {verdict.review.objection}</p>
               {verdict.review.unknowns?.[0] && <p><strong>Open question</strong> · {verdict.review.unknowns[0]}</p>}
+              {verdict.review.obligations?.map(item => <div key={item.assumption_id} className="rounded-lg bg-black/20 p-3">
+                <strong>Dependency · {item.status}</strong>
+                <p>{item.statement}</p>
+                <p className="mt-1 text-xs">{item.reason}</p>
+                {item.citation && <p className="mt-2">Line {item.citation.line} · {item.citation.quote}</p>}
+                {onInspect && <button className="mt-2 underline" onClick={() => onInspect(item.assumption_id)}>Inspect dependency</button>}
+              </div>)}
               <p><strong>Next test</strong> · {verdict.review.next_check}</p>
               <p><strong>When to reconsider</strong> · {verdict.review.reversal}</p>
               <p className="text-xs">{verdict.review.route ? 'Review mode · ' + verdict.review.route +

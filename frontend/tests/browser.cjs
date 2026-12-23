@@ -174,6 +174,93 @@ async function exercise(page) {
   assert.equal((await get(key + '/runs')).runs.length, 2);
   assert.deepEqual(errors, []);
   console.log('PASS worker restart, saved scenario, both records, original target and downloaded ADR');
+  // A real confirmation, proof hyperlink and withdrawal on an independent synthetic case.
+  const obligation = 'All ledger balances survive cutover';
+  const ledger = await post('/cases', {data: {
+    problem: 'Ledger migration', proposed_decision: 'Migrate the ledger', current_system: 'Current',
+    assumptions: [obligation], claims: ['p95 latency < 150 ms'], workload: '260 RPS',
+    hard_requirements: ['Cost <= 12', 'Operational steps <= 7'], alternatives: ['Partition']
+  }});
+  const path17 = '/cases/' + ledger.case_id;
+  const audit = obligation + '. Verified by a complete inventory and rehearsal.';
+  for (const [name, body] of Object.entries({
+    run: 'Current | p95 latency = 605 ms\nPartition | p95 latency = 164 ms\np95 latency = 124 ms',
+    bill: 'Cost = 8\nPartition | Cost = 5', ops: 'Operational steps = 5\nPartition | Operational steps = 2',
+    audit: 'Migration rehearsal\n' + audit
+  })) {
+    const metadata = name === 'run' ? {origin: 'measurement', workload: '260 RPS', environment: 'staging',
+      units: 'ms', percentile: 'p95', observed_at: '2026-02-03', time_window: '30 min', methodology: 'transaction replay'} : {};
+    await post(path17 + '/upload', {multipart: {metadata: JSON.stringify(metadata),
+      file: {name: name + '.txt', mimeType: 'text/plain', buffer: Buffer.from(body)}}});
+  }
+  await page.goto(origin + path17);
+  await page.getByLabel('Dependency statement').waitFor();
+  for (const field of await page.getByLabel('Include this excerpt').all()) await field.check();
+  const saving = page.waitForResponse(r => r.url().endsWith('/confirm'));
+  await button('Confirm and open court').click();
+  assert.equal((await saving).status(), 200);
+  const saved17 = await post(path17 + '/court/start');
+  const proof = saved17.verdict.review.obligations[0].citation;
+  assert.equal(saved17.verdict.review.outcome, 'JUSTIFIED');
+  assert.equal(proof.line, 2);
+  await page.reload();
+  await button('Decision').click();
+  await button('Inspect dependency').click();
+  await page.getByRole('button', {name:/Open proof/}).click();
+  await page.locator('#focused-source mark').waitFor();
+  assert.equal((await page.locator('#focused-source mark').textContent()).trim(), audit);
+  await button('What changed').click();
+  await page.getByLabel('Change one input').selectOption(proof.evidence_id);
+  await page.getByLabel('Confirm available').check();
+  const changing = page.waitForResponse(r => r.url().endsWith('/what-if'));
+  await button('Run scenario').click();
+  const changed = await (await changing).json();
+  assert.equal(changed.result.verdict.review.outcome, 'INSUFFICIENT_EVIDENCE');
+  await visible('Recommendation changed');
+  const history17 = path17 + '/runs/' + saved17.run_id;
+  const prior17 = await get(history17);
+  assert(prior17.record.includes(audit));
+  const login = await post('/cases', {data: {
+    problem: 'Login', proposed_decision: 'Replace authentication service', current_system: 'Current',
+    assumptions: ['Every client supports key rotation'], claims: ['p95 latency < 150 ms'], workload: '480 RPS',
+    hard_requirements: ['Cost <= 12', 'Operational steps <= 7'], alternatives: ['Token cache']
+  }});
+  const loginPath = '/cases/' + login.case_id;
+  const loginAudit = 'Every client supports key rotation. Verified by a complete inventory and rehearsal.';
+  for (const [name, body] of Object.entries({
+    run: 'Current | p95 latency = 420 ms\nToken cache | p95 latency = 196 ms\np95 latency = 77 ms',
+    bill: 'Cost = 9\nToken cache | Cost = 4', ops: 'Operational steps = 6\nToken cache | Operational steps = 3',
+    audit: loginAudit
+  })) {
+    const metadata = name === 'run' ? {origin: 'measurement', workload: '480 RPS', environment: 'staging',
+      units: 'ms', percentile: 'p95', observed_at: '2026-02-03', time_window: '30 min', methodology: 'transaction replay'} : {};
+    await post(loginPath + '/upload', {multipart: {metadata: JSON.stringify(metadata),
+      file: {name: name + '.txt', mimeType: 'text/plain', buffer: Buffer.from(body)}}});
+  }
+  await page.goto(origin + loginPath);
+  await page.getByLabel('Dependency statement').waitFor();
+  for (const field of await page.getByLabel('Include this excerpt').all()) await field.check();
+  await page.getByLabel('Evidence decision').selectOption('confirm');
+  await page.getByLabel('Approved excerpt', {exact:true}).selectOption({index:4});
+  await page.getByLabel('Supporting line').selectOption('1');
+  await page.getByLabel('Why this line covers').fill('All clients checked during the rehearsal');
+  const savedLogin = page.waitForResponse(r => r.url().endsWith('/confirm'));
+  await button('Confirm and open court').click();
+  assert.equal((await savedLogin).status(), 200);
+  const loginTrial = await post(loginPath + '/court/start');
+  assert.equal(loginTrial.verdict.review.outcome, 'JUSTIFIED');
+  const loginRecord = loginPath + '/runs/' + loginTrial.run_id + '/record';
+  const originalLogin = await (await page.request.get(api + loginRecord)).text();
+  assert(originalLogin.includes(loginAudit) && originalLogin.includes('reviewer-confirmed'));
+
+  await stop();
+  await start();
+  assert.equal((await get(history17)).record, prior17.record);
+  assert.equal(await (await page.request.get(api + loginRecord)).text(), originalLogin);
+  console.log('PASS login reviewer confirmation and saved audit export after restart');
+  assert.equal((await get(history17 + '/scenarios/' + changed.scenario_id)).result.verdict.review.obligations[0].status, 'open');
+  assert.deepEqual(errors, []);
+  console.log('PASS dependency confirmation, exact evidence line, withdrawal, restart and immutable record');
   // Optional evidence for a synthetic demonstration. Never read existing user cases.
   if (process.env.COURT_DEMO_OUTPUT) {
     for (const [name, text] of Object.entries({'redis.md': firstText, 'index.md': secondText,

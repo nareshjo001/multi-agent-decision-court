@@ -183,15 +183,19 @@ class DecisionGraph:
                 if dg.get_node(c_id):
                     dg.add_edge(ev.evidence_id, c_id, EdgeType.CONTRADICTS, weight=ev.strength or 0.0)
 
-        # 6. Assumptions
-        for a in case.assumptions:
+        # 6. Use the same selected, scoped lines as the recommendation.
+        from app.decision_graph.obligations import resolve
+        for a, record in zip(case.assumptions, resolve(case)):
             dg.add_node(
                 a.assumption_id,
                 a.statement,
                 NodeType.ASSUMPTION,
-                {"status": a.status.value, "validity_score": a.validity_score, "criticality": a.criticality},
+                {"status": record["status"], "reason": record["reason"], "criticality": a.criticality},
             )
             dg.add_edge(dec_id, a.assumption_id, EdgeType.DEPENDS_ON)
+            if ref := record["citation"]:
+                relation = EdgeType.CONTRADICTS if record["blocking"] else EdgeType.SUPPORTS
+                dg.add_edge(ref["evidence_id"], a.assumption_id, relation, properties=ref)
             for c_id in a.dependent_claim_ids:
                 if dg.get_node(c_id):
                     dg.add_edge(a.assumption_id, c_id, EdgeType.ASSUMES, weight=a.criticality)
