@@ -1,7 +1,8 @@
 """Per-run graph selection, verification and ordered recommendation rules."""
 from decimal import Decimal
 
-from app.decision_graph.checks import Check, assess
+from app.decision_graph.checks import Check, assess, normalize_limit, quantity, LIMIT, support_scope
+from app.intake import informational
 from app.decision_graph.graph_engine import DecisionGraph
 from app.decision_graph.context import ContextSelector
 from app.schemas.entities import AgentFinding
@@ -56,20 +57,9 @@ class GraphReview:
         results = []
         for target, pool in self.inputs(claims):
             key = target.claim_id if claims else target.req_id
-            batches = self.packets.get(key, [pool])
-            if len(batches) == 1:
-                results.append(assess(self.case, self.run_id, target, pool))
-                continue
-            parts = [assess(self.case, self.run_id, target, [e.model_copy(deep=True) for e in batch])
-                     for batch in batches]
-            merged = parts[0].model_copy(deep=True)
-            merged.rejected_options = [name for part in parts for name in part.rejected_options]
-            merged.citations = [c for part in parts for c in part.citations]
-            has_proposal = any(c.option == "Proposal" for c in merged.citations)
-            gaps = dict.fromkeys(g for part in parts for g in part.gaps)
-            missing = [g for g in gaps if g.startswith("Measure proposal ")]
-            merged.gaps = [g for g in gaps if g not in missing] + ([] if has_proposal else missing)
-            results.append(merged)
+            # Reconcile qualifiers across all selected batches before accepting any fact.
+            # The local verifier has no provider token limit.
+            results.append(assess(self.case, self.run_id, target, pool))
         return results
 
     def inputs(self, claims, *, validation=False):
@@ -146,6 +136,8 @@ class GraphReview:
             finding_id = f"F-{self.run_id}-{key}"
             self.graph.add_node(finding_id, reason, NodeType.FINDING, {"status": status})
             self.graph.add_edge(finding_id, key, EdgeType.INFORMS)
+            for note in check.context:
+                self.graph.add_edge(finding_id, note["evidence_id"], EdgeType.DERIVED_FROM, properties=note)
             for ref in check.citations:
                 attrs = ref.model_dump(mode="json")
                 relation = EdgeType.DERIVED_FROM if ref.relation == "COMPARISON" else EdgeType(ref.relation)
@@ -250,7 +242,7 @@ def comparison(rows, option):
         alt, proposed = readings(row, option), readings(row, "Proposal")
         if not alt or not proposed or not all(r["meets"] for r in alt):
             return False
-        if not comparable(alt + proposed):
+        if not comparable(alt + proposed + readings(row, "Current")):
             return False
         if alt[0]["metric"] == "operational steps":
             if max(Decimal(r["value"]) for r in alt) >= min(Decimal(r["value"]) for r in proposed):
@@ -261,27 +253,79 @@ def comparison(rows, option):
     return fewer
 
 
+def equivalent_limit(text):
+    match = LIMIT.fullmatch(normalize_limit(text))
+    if not match or not quantity(match):
+        return text.strip().casefold()
+    from app.decision_graph.checks import OPS, ALIASES
+    op = match["op"].lower()
+    return (quantity(match), op if op in OPS else ALIASES.get(op, "<="), support_scope(text),
+            text.strip().lower().startswith("quoted "))
+
+
+def shortlist(rows, names, priority=""):
+    """Partial order on worst observed values, with no weights or name-based tie-break."""
+    candidates = [name for name in names if comparison(rows, name)
+                  and not any(name in r.get("rejected_options", []) for r in rows)]
+
+    def dominates(a, b):
+        better = False
+        for row in rows:
+            left, right = readings(row, a), readings(row, b)
+            if not comparable(left + right):
+                return False
+            match = LIMIT.fullmatch(normalize_limit(row["label"]))
+            if not match:
+                return False
+            direction = -1 if match["op"].lower() in (">", ">=", "≥", "above", "at least") else 1
+            score_a = max(Decimal(c["value"]) * direction for c in left)
+            score_b = max(Decimal(c["value"]) * direction for c in right)
+            if score_a > score_b:
+                return False
+            better |= score_a < score_b
+        return better
+
+    best = [a for a in candidates if not any(dominates(b, a) for b in candidates if a != b)]
+    if len(best) > 1 and priority:
+        # A confirmed preference may resolve a real trade-off, never a hard limit or missing evidence.
+        metrics = [row for row in rows if readings(row, best[0])[0]["metric"].endswith(priority)]
+        if metrics and all(comparable([c for name in best for c in readings(row, name)]) for row in metrics):
+            values = {}
+            for name in best:
+                values[name] = []
+                for row in metrics:
+                    match = LIMIT.fullmatch(normalize_limit(row["label"]))
+                    direction = -1 if match["op"].lower() in (">", ">=", "≥", "above", "at least") else 1
+                    values[name].append(max(Decimal(c["value"]) * direction for c in readings(row, name)))
+            best = [a for a in best if not any(
+                all(x <= y for x, y in zip(values[b], values[a])) and values[b] != values[a] for b in best)]
+    return best
+
+
 def recommend(case, rows):
-    rows = sorted(rows, key=lambda r: (not r["hard"], not r["conflict"], r["target_id"]))
+    rows = sorted(rows, key=lambda r: (not r["hard"], not r["conflict"], r["label"].casefold(), r["target_id"]))
     hard_fail = [r for r in rows if r["hard"] and r["status"] == "UNSATISFIED"]
     missing = [r for r in rows if (r["hard"] or r["kind"] == "claim")
                and r["status"] not in ("SUPPORTED", "SATISFIED", "UNSATISFIED")]
     soft = [r for r in rows if not r["hard"] and r["kind"] == "requirement" and r["status"] != "SATISFIED"]
     unknown = [r["label"] + " — " + r["reason"] for r in rows if r["status"] == "UNKNOWN" or r["conflict"]]
-    unknown.extend(case.known_gaps)
+    dependencies = list(dict.fromkeys([s for s in case.known_gaps if not informational(s)] +
+                                      [a.statement for a in case.assumptions
+                                       if a.criticality > 0 or a.dependent_claim_ids]))
+    unknown.extend(dependencies)
     if not case.claims:
         unknown.append("No decisive claim was identified.")
     target_gap = None
     if case.target_metric:
         goal = case.target_metric.strip().casefold()
-        options = {goal, (goal + " " + (case.units or "")).strip().casefold()}
-        if not any(r["label"].strip().casefold() in options and (r["hard"] or r["kind"] == "claim")
+        options = {equivalent_limit(v) for v in (goal, goal + " " + (case.units or ""))}
+        if not any(equivalent_limit(r["label"]) in options and (r["hard"] or r["kind"] == "claim")
                    for r in rows):
             target_gap = "Link the stated target to a matching claim or hard requirement: " + case.target_metric
             unknown.append(target_gap)
     alternatives = sorted((a.title for a in case.alternatives), key=str.casefold)
-    simpler = next((name for name in ["Current", *alternatives] if name.casefold() != "proposal"
-                    and comparison(rows, name)), None)
+    eligible = shortlist(rows, ["Current", *alternatives], case.comparison_priority)
+    simpler = eligible[0] if len(eligible) == 1 else None
     benefit = any((r["kind"] == "claim" or r["hard"]) and readings(r, "Current")
                   and comparable(readings(r, "Current") + readings(r, "Proposal"))
                   and all(not c["meets"] for c in readings(r, "Current")) for r in rows)
@@ -300,13 +344,23 @@ def recommend(case, rows):
         objection = reason = blocker["label"] + " — " + blocker["reason"]
         action = "Change the design or choose an option that meets " + blocker["label"] + "."
         reversal = "Reconsider after a comparable retest meets every hard limit."
-    elif (missing and not simpler) or not case.claims or case.known_gaps or target_gap:
+    elif len(eligible) > 1:
+        status, label, justification = "INSUFFICIENT_EVIDENCE", "Comparison unresolved", "INSUFFICIENT"
+        objection = reason = "No unique winner among " + ", ".join(eligible) + "."
+        unknown.append(reason)
+        action = "Confirm a priority in the draft, set a distinguishing limit or measure an additional criterion."
+        reversal = "Recheck when one eligible option has a demonstrated advantage."
+    elif (missing and not simpler) or not case.claims or dependencies or target_gap:
         status, label, justification = "INSUFFICIENT_EVIDENCE", "Insufficient evidence", "INSUFFICIENT"
         # Prioritize an unresolved measured target over incidental generated ID ordering.
         latency = next((r for r in missing if r["hard"] and "latency" in r["label"].casefold()), None)
         primary = latency or (missing[0] if missing else None)
         reason = (primary["label"] + " — " + primary["reason"]) if primary else unknown[-1]
         action = "Verify " + (primary["label"] if primary else unknown[-1]) + " with a linked, comparable result."
+        if primary:
+            question = next((g for g in primary["gaps"] if "?" in g), None)
+            if question:
+                action = question
         if latency:
             for option in alternatives:
                 misses = [c["reason"] for c in readings(latency, option) if not c["meets"]]
@@ -318,9 +372,11 @@ def recommend(case, rows):
         if any("staleness" in r["label"].casefold() for r in missing):
             action += " Document the freshness design and measure staleness on the same workload."
         reversal = "Reassess after the decisive gaps and conflicting readings are resolved."
-    elif simpler:
+    elif simpler and (simpler == "Current" or benefit):
         status, label, justification = "SIMPLER_ALTERNATIVE", "Simpler alternative available", "PARTIAL"
         objection = reason = simpler + " meets the same targets with fewer measured operational steps."
+        if case.comparison_priority:
+            reason += " Confirmed priority — " + case.comparison_priority + "."
         if missing:
             reason += " The proposal still needs comparable measurements."
         action = "Reproduce the comparison for " + simpler + " on the target workload."
@@ -346,7 +402,15 @@ def recommend(case, rows):
         status, label, justification = "JUSTIFIED", "Justified", "SOUND"
         reason = "The current system misses a measured goal. The proposal meets all checked targets and hard limits within the measured cost or effort budget."
         action = "Repeat the comparison under peak load and monitor the hard limits."
+    if status == "INSUFFICIENT_EVIDENCE" and dependencies and not missing:
+        objection = reason = "Unverified dependency — " + dependencies[0]
+        action = "Verify this condition or explain why it is nonblocking."
+        feasibility = "UNCERTAIN"
+        feasible_reason = reason
     return dict(outcome=status, label=label, reason=reason, feasibility=feasibility,
                 feasibility_reason=feasible_reason, justification=justification, unknowns=unknown,
+                shortlist=eligible, selected_option=simpler if status == "SIMPLER_ALTERNATIVE" else None,
+                selected_option_id=(next((a.alt_id for a in case.alternatives if a.title == simpler), simpler)
+                                    if status == "SIMPLER_ALTERNATIVE" else None),
                 alternatives=alternatives, objection=objection, next_check=action, reversal=reversal,
                 consequences="Adoption adds responsibility for operating and monitoring the proposed change.")

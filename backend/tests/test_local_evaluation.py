@@ -120,6 +120,7 @@ source_id, option, quote, location.quote_line and meets. Do not invent reference
 
 async def single(case, provider):
     payload = dict(question=case.problem, proposal=case.proposed_decision, workload=case.workload,
+                   assumptions=[a.statement for a in case.assumptions], gaps=case.known_gaps,
                    alternatives=[a.title for a in case.alternatives],
                    claims={c.claim_id: c.statement for c in case.claims},
                    hard={r.req_id: r.description for r in case.requirements},
@@ -150,6 +151,7 @@ def rules_only(case):
 
 async def adaptive(case, run, prior=None, omit=None, force=False):
     view, provider = for_review(case)
+    view.review_mode = "full"
     engine = CourtOrchestrator(provider=provider)
     engine.baseline, engine.force_full = prior, force
     durations = {}

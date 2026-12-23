@@ -122,6 +122,14 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
             <p className="text-sm mt-2 opacity-90 max-w-3xl leading-relaxed">
               {verdict.summary_verdict_rationale}
             </p>
+            {verdict.review && <div className="mt-4 space-y-2 break-words text-sm">
+              <p><strong>Challenge</strong> · {verdict.review.objection}</p>
+              {verdict.review.unknowns?.[0] && <p><strong>Open question</strong> · {verdict.review.unknowns[0]}</p>}
+              <p><strong>Next test</strong> · {verdict.review.next_check}</p>
+              <p><strong>When to reconsider</strong> · {verdict.review.reversal}</p>
+              <p className="text-xs">{verdict.review.route ? 'Review mode · ' + verdict.review.route +
+                ' · ' + (verdict.review.calls?.length || 0) + ' model attempts' : 'Earlier review policy · recheck before relying on this recommendation'}</p>
+            </div>}
           </div>
 
           {!verdict.review && <div className="text-right shrink-0 bg-black/30 p-4 rounded-xl border border-current/20 font-mono">
@@ -133,6 +141,15 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
       {error && <p role="alert" className="text-amber-200">{error}</p>}
       {trial && <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
         <span className="break-all text-slate-300">Reviewed · {trial.finished_at && new Date(trial.finished_at + 'Z').toLocaleString()} · v{trial.version} · {trial.run_id}</span>
+        {record?.includes('## Technical appendix') && <button className="text-indigo-200 underline" onClick={() => {
+          const blob = new Blob([record.split('## Technical appendix')[0]], {type:'text/markdown'});
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = 'Summary-' + trial.run_id + '.md';
+          link.click();
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }}>Save short summary</button>}
         <button className={actionStyle} onClick={() => {
           setError('');
           apiClient.download(caseId,trial.run_id,trial.version).catch(() => setError('Download failed. Try again.'));

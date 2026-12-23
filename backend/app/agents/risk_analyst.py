@@ -66,7 +66,7 @@ class RiskAnalystAgent:
                     "Check for stale reads and origin overload on a cold start.",
                     "Bypass the cache and compare against the origin.")
         if re.search(r"\b(migrat\w*|distributed|cluster|replica\w*|shard\w*|microservices?|deployment|"
-                     r"database|dependency|service|production|failover|kubernetes|external|restart)\b", text):
+                     r"database|dependency|(?:add|introduce|deploy|new) (?:a )?service|failover|kubernetes|external|restart)\b", text):
             return ("Service or storage change", "Track compatibility, upgrades and recovery.",
                     "Test partial failure and loss of state during cutover.",
                     "Rehearse reverting traffic and restoring compatible state.")

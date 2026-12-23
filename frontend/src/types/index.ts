@@ -92,6 +92,9 @@ export type DraftInput = Record<string, string | string[] | null>;
 export type ProviderScope = { mode: 'DEMO' | 'LIVE'; provider: string; model: string; fallback?: string; destination: string };
 
 export interface DecisionCaseData {
+  review_mode?: string;
+  comparison_priority?: string;
+  complexity_reason?: string;
   current_system?: string;
   raw_text?: string;
   target_metric?: string;
@@ -199,6 +202,11 @@ export type Scenario = {scenario_id: string; change: ScenarioChange; input: Deci
   result: {graph_data: GraphData; verdict: VerdictData; report: {markdown_content: string}}};
 
 export interface ReviewState {
+  route?: string;
+  selected_option?: string;
+  next_check?: string;
+  reversal?: string;
+  unknowns?: string[];
   impact?: {baseline?: string; previous_outcome?: string; mode: string; reason: string;
     reused: string[]; recomputed: string[]; affected: string[]; paths: string[][];
     findings: {target_id: string; label: string; before?: string; after?: string; previous?: string; current?: string}[]};
@@ -237,6 +245,7 @@ export interface ReviewState {
     hard: boolean;
     status: string;
     conflict: boolean;
+    context?: {line: number; quote: string; evidence_id: string}[];
     gaps: string[];
     citations: {
       evidence_id: string;
@@ -306,7 +315,7 @@ export interface SensitivityData {
 }
 
 export type Portfolio = {
-  items: (Pick<CaseResponse, 'case_id' | 'version' | 'title' | 'problem' | 'proposed_decision' | 'state'> & {updated_at: string})[];
+  items: (Pick<CaseResponse, 'case_id' | 'version' | 'title' | 'problem' | 'proposed_decision' | 'state'> & {updated_at: string; meaning?: string})[];
   counts: Record<string, number>;
   total: number;
 };

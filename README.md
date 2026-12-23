@@ -66,16 +66,27 @@ Open [the workspace](http://127.0.0.1:5173). Check [health](http://127.0.0.1:800
 
 | Example requirement | Example measured line | Conditions |
 | --- | --- | --- |
-| p95 latency < 200 ms | Current &#124; p95 latency = 340 ms | Same workload, ms and p95 |
+| p95 latency < 200 ms | Current &#124; p95 latency = 340 ms | Measurement with matching workload, ms, p95, environment, method, date and observation window |
 | Staleness <= 0 ms | Index only &#124; Staleness = 0 ms | Dated freshness measurement with workload, units, environment, time window and method |
 | Throughput >= 500 RPS | Throughput = 600 RPS | Matching workload and units |
-| Restart survival >= 100% | Restart survival = 100% | Dated restart test with matching workload, %, environment and window |
+| Restart survival >= 100% | Restart survival = 100% | Dated restart test with matching workload, %, method, environment and window |
 | Cost <= 10 | Cost = 8 | Use consistent currencies and units |
 | Operational steps <= 6 | Index only &#124; Operational steps = 2 | Measure each option's operating effort |
 
 A line without an option prefix describes the proposal. Use the exact alternative name followed by a vertical bar. A matching line proves only what the supplied observation states. Zero observed staleness gives evidence for the tested workload, with no guarantee about future requests.
 
 The reader accepts selected PDF, DOCX, text, log, JSON, code and configuration excerpts. See [the ingestion limits and extension list](backend/app/evidence/doc_ingestion.py). Limits include 2 MiB per file, 8 MiB per case, 24 sources, 128 excerpts and 120,000 extracted characters per case. Remove credentials before input. Exclusions can miss sensitive data. Code can show structure. The reviewer does not execute it or crawl the repository. Unrecognized claims need clarification or human review.
+
+## Reviewing a change
+
+Use Quick start for a short draft, or create the guided Redis and index example. The example saves five synthetic excerpts. Select the first three and confirm. The Redis test is at the wrong load. Add the last two to the next confirmed version to see the simpler index. Under What changed, set the hard latency limit to 100 ms. The claim retains its original limit.
+
+Verified checks runs locally without model calls. Targeted and full modes enable experimental advice. A failed optional call is recorded and cannot replace the verified decision. To reproduce the offline comparison run python -m pytest -q -s backend/tests/test_review_integrity.py from the repository root in the test environment. The comparison uses synthetic inputs and a simulated model.
+
+- Measured performance needs a workload, matching units and percentile where applicable, environment, method, date and window. Optional validity dates use YYYY-MM-DD. Check the source for qualifications and withdrawals. Recognition covers a bounded English vocabulary. A reviewer still needs to verify the underlying material.
+- For an ambiguous bill, confirm a requirement such as Monthly cost including support <= $10 or Monthly cost excluding support <= $10. Use Quoted monthly cost <= $10 with Quoted monthly cost = $8 only for a price quote. Keep the full approved invoice together. Excluding another excerpt of the same source can leave its scope unresolved.
+- Treat unknown assumptions as blocking by default. Enter “Informational: note because reason” to explain a nonblocking note. Set a comparison priority only when the team has agreed how to resolve a trade-off. A priority cannot rescue a hard breach.
+- Decision opens the action and next test. Evidence & graph opens the source trail. What changed contains isolated scenarios. Save the short summary for discussion and the full Markdown record for the audit trail. Shared drafts are stored on the server. Use only synthetic data in this demonstration.
 
 ## How the court works
 
@@ -102,7 +113,7 @@ Shared mode is intended for one worker and a small team. Serve the built fronten
 
 The directory is a JSON array. Each row has user_id, organization_id, role and key_digest. Use unique, permanent user IDs. Use letters, digits, underscores or hyphens for IDs. Issue each person a different cryptographically random 32-byte key encoded as unpadded URL-safe Base64 (43 characters). Store only the lowercase SHA-256 hex digest of that encoded string. This scheme requires random credentials, never human passwords. Deliver keys individually through a protected channel. Replace the directory atomically for revocation or rotation. Restart the worker to clear all sessions. Protect these files and backups with OS access controls and encryption.
 
-An ANALYST owns cases they create, chooses approved evidence, runs comparisons and exports records. On the current completed recommendation, assign an in-organization REVIEWER by ID. The reviewer sees a limited summary and records a decision. An edit or rerun clears the assignment. The operator must never recycle IDs. Shared mode ignores legacy rows without an explicit ownership record. No automatic ownership conversion is provided.
+An ANALYST owns cases they create, chooses approved evidence, runs comparisons and exports records. On the current completed recommendation, assign an in-organization REVIEWER by ID. A summary-only reviewer can acknowledge or request a revision. Preview the exact evidence and explicitly share it to permit acceptance. A new summary-only assignment removes that permission. An edit or rerun clears the assignment. The operator must never recycle IDs. Shared mode ignores legacy rows without an explicit ownership record. No automatic ownership conversion is provided.
 
 The server issues a secure, HTTP-only session cookie. Requests and live sends recheck access. Shared analysis uses local simulated responses only. Case history persists until authorized disposal. No automated deletion or production deployment is included. The isolated tests in [test_shared_access.py](backend/tests/test_shared_access.py) cover separation, recovery and rollback.
 

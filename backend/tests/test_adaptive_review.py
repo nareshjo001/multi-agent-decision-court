@@ -27,7 +27,7 @@ def source(key, text, **meta):
 
 
 def make_case(proposal, claims, evidence=(), hard=()):
-    return DecisionCase(case_id="CASE-5", version=7, intake_version=2, confirmed=True,
+    return DecisionCase(review_mode="full", case_id="CASE-5", version=7, intake_version=2, confirmed=True,
                         problem="Keep the service dependable", current_system="In-process worker",
                         proposed_decision=proposal, workload="300 RPS",
                         claims=[Claim(claim_id=f"C-{i:02}", statement=s) for i, s in enumerate(claims)],
@@ -318,7 +318,7 @@ async def test_a15_api_reopens_saved_plan_and_disputes():
             draft = (await client.get(path)).json()["data"]
             ids = [e["evidence_id"] for e in draft["evidence"]]
             consent = await client.post(path + "/confirm", json=dict(
-                version=draft["version"], included_evidence_ids=ids, claim_sources=[ids[:1]],
+                version=draft["version"], review_mode="full", included_evidence_ids=ids, claim_sources=[ids[:1]],
                 provider_scope=(await client.get("/api/health")).json()["provider_scope"]))
             assert consent.status_code == 200
             start = await client.post(path + "/court/start")

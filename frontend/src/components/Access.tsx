@@ -1,5 +1,5 @@
 import React, {useEffect, useState} from 'react';
-import {apiClient, Profile, ReviewItem, secureOrigin} from '../api/client';
+import {apiClient, Profile, ReviewItem, EvidenceView, secureOrigin} from '../api/client';
 
 const input = 'block w-full p-2 mt-1 rounded border border-slate-600 bg-slate-950';
 const button = 'bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-4 py-2 rounded';
@@ -76,18 +76,47 @@ export function Access({children}: {children: React.ReactNode}) {
   </div>;
 }
 
+function ReviewEvidence({evidence}: {evidence: EvidenceView}) {
+  return <section className="space-y-3 break-words rounded-lg bg-slate-950 p-4 text-sm">
+    <strong>Deciding evidence</strong><p>{evidence.rationale}</p>
+    {evidence.checks.map((check,i) => <article className="space-y-1 border-t border-slate-700 pt-3" key={i}>
+      <h4>{check.hard && 'Required · '}{check.label} · {check.status}</h4>
+      {check.readings.map((ref,j) => <div key={j} className="pl-2">
+        <p>{ref.option} · {ref.result} · {ref.quote}</p>
+        <p className="text-xs text-slate-400">{ref.evidence_id} · line {ref.line} · {Object.values(ref.conditions).filter(Boolean).join(' · ')}</p>
+      </div>)}
+      {check.context.map((note,j) => <p key={j}>{note.evidence_id} · line {note.line} · {note.quote}</p>)}
+      {check.gaps.map((gap,j) => <p key={j} className="text-amber-200">{gap}</p>)}
+    </article>)}
+    {evidence.comparison.map(item => <p key={item.option}>{item.option} · {item.unmet.join(', ') || 'All checked targets met'}</p>)}
+    <p>{evidence.objection}</p>
+    {evidence.unknowns.map((gap,i) => <p key={i}>{gap}</p>)}
+    <p>Next test · {evidence.next_check}</p>
+  </section>;
+}
+
 export function Assignment({id, run}: {id: string; run: string}) {
   const [name, setName] = useState('');
   const [status, setStatus] = useState('');
+  const [preview, setPreview] = useState<EvidenceView | null>();
+  const [share, setShare] = useState(false);
   const assign = async (user: string | null) => {
     try {
-      await apiClient.assign(id, run, user);
+      await apiClient.assign(id, run, user, !!user && !!preview && share);
+      setShare(false);
       setStatus(user ? 'Assigned to ' + user : 'Access removed.');
     } catch { setStatus('Check the reviewer ID and refresh the current run.'); }
   };
   return <div className="space-y-3">
-    <p>Share this recommendation and its rationale with one reviewer in your organization. A new assignment replaces the previous one.</p>
-    <label className="block">Reviewer ID<input className={input} value={name} onChange={e => setName(e.target.value)}/></label>
+    <p>Share the title, problem, proposal and recommendation with one reviewer. Summary access permits acknowledgement or a revision request. A new assignment replaces the previous one.</p>
+    <button className="text-indigo-200 underline" onClick={async () => {
+      try {setPreview(await apiClient.previewEvidence(id,run));} catch {setStatus('Refresh before sharing.');}
+    }}>Preview evidence for this run</button>
+    {preview === null && <p>Rerun the review to share verified evidence.</p>}
+    {preview && <><ReviewEvidence evidence={preview}/>
+      <label className="block"><input type="checkbox" checked={share} onChange={e => setShare(e.target.checked)}/>
+        {' '}Share this evidence and rationale for this run only</label></>}
+    <label className="block">Reviewer ID<input className={input} value={name} onChange={e => {setName(e.target.value); setShare(false);}}/></label>
     <div className="flex flex-wrap gap-2">
       <button className={button} disabled={!name.trim()} onClick={() => assign(name.trim())}>Assign reviewer</button>
       <button className={button} onClick={() => assign(null)}>Remove access</button>
@@ -119,7 +148,7 @@ function Inbox() {
       const action = String(form.get('action'));
       const notes = String(form.get('notes')).trim();
       const reason = String(form.get('reason')).trim();
-      if (!notes || (action !== 'ACCEPT' && !reason)) return setMessage('Add notes and explain any change or rejection.');
+      if (!notes || (action !== 'ACCEPT' && action !== 'ACKNOWLEDGE' && !reason)) return setMessage('Add notes and explain any change or rejection.');
       try {
         const result = await apiClient.submitReview(item.case_id, {run_id:item.run_id, version:item.version,
           verdict_id:item.verdict_id, action, notes, override_reason: reason || undefined});
@@ -129,10 +158,12 @@ function Inbox() {
     }}>
       <h2 className="text-lg font-bold break-words">{item.title} · v{item.version}</h2>
       <p>{item.problem}</p><p>Proposal · {item.proposal}</p>
-      <strong>{item.recommendation}</strong><p>{item.rationale}</p>
+      <strong>{item.recommendation}</strong>{!item.evidence && <p>{item.rationale}</p>}
+      {item.evidence && <ReviewEvidence evidence={item.evidence}/>}
       <label className="block">Decision<select className={input} name="action" required defaultValue="">
         <option value="" disabled>Choose a decision</option>
-        <option value="ACCEPT">Accept recommendation</option><option value="MODIFY">Request revision</option>
+        <option value="ACKNOWLEDGE">Acknowledge only</option>
+        {item.evidence && <option value="ACCEPT">Accept recommendation</option>}<option value="MODIFY">Request revision</option>
         <option value="REJECT">Reject</option>
       </select></label>
       <label className="block">Review notes<textarea className={input} name="notes" maxLength={4000} required/></label>

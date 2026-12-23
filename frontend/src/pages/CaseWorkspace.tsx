@@ -33,6 +33,8 @@ type Loaded = {current: CaseResponse; history: HistoryData; scope: ProviderScope
 
 function Workspace({id}: {id: string}) {
   const [loaded, setLoaded] = useState<Loaded>();
+  const runOffset = useRef(0);
+  const [moreAudit, setMoreAudit] = useState(false);
   const [choice, setChoice] = useState('');
   const [tab, setTab] = useState('court');
   const [target, setTarget] = useState('');
@@ -67,6 +69,11 @@ function Workspace({id}: {id: string}) {
         if (retry) return await refresh(selection, false);
         throw new Error('Trial changed during load');
       }
+      runOffset.current = history.runs.length;
+      if (selection && trial && !history.runs.some(row => row.run_id === selection)) {
+        history.runs.push(trial);
+      }
+      setMoreAudit(audit.length === 50);
       setLoaded({current, history, scope: health.provider_scope, trial, audit});
       setError('');
       setEvents(trial?.snapshot.events || []);
@@ -151,6 +158,28 @@ function Workspace({id}: {id: string}) {
     }
   };
 
+  async function older(kind: 'runs' | 'audit') {
+    if (!loaded) return;
+    const request = generation.current;
+    try {
+      if (kind === 'audit') {
+        const prior = await apiClient.getAuditLogs(id, loaded.audit[0]?.id);
+        if (generation.current !== request) return;
+        setMoreAudit(prior.length === 50);
+        setLoaded(old => old === loaded ? {...old, audit:[...prior, ...old.audit]} : old);
+      } else {
+        const history = loaded.history;
+        const offset = runOffset.current;
+        const page = await apiClient.history(id, offset);
+        if (generation.current !== request) return;
+        if (page.version !== history.version) return void refresh(choice);
+        runOffset.current = offset + page.runs.length;
+        setLoaded(old => old === loaded ? {...old, history: {...history, has_more:page.has_more,
+          runs:[...history.runs, ...page.runs.filter(r => !history.runs.some(x => x.run_id === r.run_id))]}} : old);
+      }
+    } catch {setNotice('Could not load older history. Retry or refresh.');}
+  }
+
   function navigate(next: string) {
     setTab(next);
     requestAnimationFrame(() => {
@@ -193,13 +222,15 @@ function Workspace({id}: {id: string}) {
   const graph = snapshot?.graph_data ?? (!archived ? current.graph : undefined);
   const editable = !running && !archived;
   const tabs = [
+    {id: verdict || snapshot?.review ? 'verdict' : 'court', label:'Decision', icon:Award},
+    {id: graph ? 'graph' : 'evidence', label:'Evidence & graph', icon:Network},
+    {id:'whatif', label:'What changed', icon:Sliders},
+  ];
+  const tools = [
     {id:'draft', label:'Review draft', icon:FileText},
     {id:'court', label:'Live Court Room', icon:Gavel},
-    {id:'graph', label:'Decision Graph', icon:Network},
     {id:'evidence', label:'Evidence & Documents', icon:FileText},
     {id:'debate', label:'Adversarial Debate', icon:Swords},
-    {id:'whatif', label:'What-If Sandbox', icon:Sliders},
-    {id:'verdict', label:'Verdict & Report', icon:Award},
   ];
   const currentRun = history.runs[0]?.version === current.version ? history.runs[0] : undefined;
   const visibleAudit = archived ? audit.filter(a => trial && (a.details.run_id === trial.run_id ||
@@ -224,6 +255,7 @@ function Workspace({id}: {id: string}) {
           {history.legacy_verdicts.map(v => <option key={v.verdict_id} value={'legacy:' + v.verdict_id}>Legacy · {v.verdict_id}</option>)}
         </select>
       </label>
+      {history.has_more && <button className="text-sm text-indigo-200 underline" onClick={() => void older('runs')}>Older runs</button>}
     </header>
     {archived && <p className="text-sm text-amber-200">Viewing saved history. <button className="underline" onClick={() => choose('')}>Return to current case</button></p>}
     {!showDraft && !legacy && <ProviderBanner scope={trial && data.provider_scope?.mode ? data.provider_scope : scope}/>}
@@ -233,11 +265,17 @@ function Workspace({id}: {id: string}) {
     </details>}
     {(notice || trial?.cause) && <p role="status" className="text-sm text-amber-200">{notice} {trial?.cause}</p>}
     <nav aria-label="Case views" className="flex flex-wrap gap-1 border-b border-slate-800">
-      {tabs.map(({id:key,label,icon:Icon}) => <button key={key} aria-pressed={showDraft ? key === 'draft' : key === tab}
+      {tabs.map(({id:key,label,icon:Icon}) => <button key={label} aria-pressed={showDraft ? key === 'draft' : key === tab}
         onClick={() => {setSource(undefined); setTab(key);}}
         className="flex items-center gap-2 rounded-t-lg border-b-2 border-transparent px-3 py-3 text-xs text-slate-300 hover:bg-slate-900 aria-pressed:border-indigo-400 aria-pressed:bg-indigo-500/10 aria-pressed:text-indigo-200">
         <Icon size={15}/>{label}</button>)}
     </nav>
+    <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-400">
+      {tools.map(({id:key,label,icon:Icon}) => <button key={key}
+        className="inline-flex items-center gap-1 hover:text-white aria-pressed:text-indigo-200"
+        aria-pressed={showDraft ? key === 'draft' : key === tab}
+        onClick={() => {setSource(undefined); navigate(key);}}><Icon size={13}/>{label}</button>)}
+    </div>
     <div tabIndex={-1} ref={content} className="space-y-4 scroll-mt-24">
       {editable && <div hidden={!showDraft}>
         <ReviewDraft key={id + String(current.data.confirmed) + JSON.stringify(scope)} item={current} scope={scope}
@@ -294,6 +332,7 @@ function Workspace({id}: {id: string}) {
     <details className="rounded-xl border border-slate-800 p-4 text-sm">
       <summary className="cursor-pointer font-medium text-indigo-200">Activity history · {visibleAudit.length}</summary>
       <button className="my-3 underline" onClick={() => void refresh(choice)}>Refresh history</button>
+      {moreAudit && <button className="ml-4 underline" onClick={() => void older('audit')}>Older activity</button>}
       {visibleAudit.slice().reverse().map(a => <div key={a.id} className="border-t border-slate-800 py-3">
         <p>{a.event_type.replace(/_/g,' ')} · {a.actor} · {new Date(a.timestamp + 'Z').toLocaleString()}</p>
         <p className="mt-1 break-all text-xs text-slate-400">{Object.entries(a.details).map(([k,v]) => k + ' ' + v).join(' · ')}</p>

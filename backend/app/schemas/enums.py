@@ -156,6 +156,7 @@ class RiskCategory(str, Enum):
 
 
 class HumanReviewAction(str, Enum):
+    ACKNOWLEDGE = "ACKNOWLEDGE"
     ACCEPT = "ACCEPT"
     MODIFY = "MODIFY"
     REJECT = "REJECT"

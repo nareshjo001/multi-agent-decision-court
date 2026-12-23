@@ -9,8 +9,16 @@ const wsOrigin = secureOrigin ? origin.replace(/^https/, 'wss') :
   (env?.VITE_WS_ORIGIN || origin.replace(/^http/, 'ws')).replace(/\/$/, '');
 export type Profile = {authenticated:boolean; user_id:string; organization_id:string; role:'ANALYST'|'REVIEWER';
   context:string; remaining_seconds:number};
+export type EvidenceView = {
+  rationale:string;
+  checks: {label:string; status:string; hard:boolean; readings: {
+    option:string; line:number; quote:string; evidence_id:string; result:string;
+    conditions:Record<string,string|null>}[]; context:{quote:string; line:number; evidence_id:string}[]; gaps:string[]}[];
+  unknowns:string[]; objection:string; next_check:string; selected?:string;
+  comparison:{option:string; unmet:string[]}[];
+};
 export type ReviewItem = {case_id:string; run_id:string; verdict_id:string; version:number; title:string;
-  problem:string; proposal:string; recommendation:string; rationale:string};
+  problem:string; proposal:string; recommendation:string; rationale:string; evidence?:EvidenceView};
 const axios = http.create();
 if (secureOrigin) {
   axios.interceptors.response.use(response => response, error => {
@@ -31,8 +39,11 @@ export const apiClient = {
     await axios.post(API_BASE + '/auth/login', {user_id, access_key});
   },
   async logout() { await axios.post(API_BASE + '/auth/logout'); },
-  async assign(id:string, run:string, reviewer_id:string | null) {
-    await axios.post(trialPath(id,run) + '/reviewer', {reviewer_id});
+  async previewEvidence(id:string, run:string): Promise<EvidenceView | null> {
+    return (await axios.get(trialPath(id,run) + '/review-preview')).data;
+  },
+  async assign(id:string, run:string, reviewer_id:string | null, share_evidence=false) {
+    await axios.post(trialPath(id,run) + '/reviewer', {reviewer_id, share_evidence});
   },
   async pending(): Promise<ReviewItem[]> {
     return (await axios.get(API_BASE + '/cases/reviews/pending')).data;
@@ -40,11 +51,11 @@ export const apiClient = {
   async portfolio(offset: number, limit: number): Promise<Portfolio> {
     return (await axios.get(API_BASE + '/cases', {params: {summary: true, offset, limit}})).data;
   },
-  async history(id: string): Promise<{version: number; state: string; latest_completed_run_id?: string; runs: RunSummary[]; legacy_verdicts: {verdict_id: string; verdict: VerdictData; version: number}[]}> {
-    return (await axios.get(API_BASE + '/cases/' + id + '/runs')).data;
+  async history(id: string, offset = 0): Promise<{has_more: boolean; version: number; state: string; latest_completed_run_id?: string; runs: RunSummary[]; legacy_verdicts: {verdict_id: string; verdict: VerdictData; version: number}[]}> {
+    return (await axios.get(API_BASE + '/cases/' + id + '/runs', {params:{limit:20, offset}})).data;
   },
   async trial(id: string, run: string): Promise<Trial> {
-    return (await axios.get(trialPath(id, run))).data;
+    return (await axios.get(trialPath(id, run), {params:{compact:true}})).data;
   },
   events(id: string, run: string, after: number) {
     return new WebSocket(wsOrigin + '/api/cases/' + id + '/ws?' + new URLSearchParams({run_id: run, after: String(after)}));
@@ -127,8 +138,8 @@ export const apiClient = {
     await axios.post(trialPath(id, run) + '/scenarios/' + scenario + '/adopt');
   },
 
-  async getAuditLogs(caseId: string): Promise<AuditEntry[]> {
-    const res = await axios.get(`${API_BASE}/audit/${caseId}`);
+  async getAuditLogs(caseId: string, before?: number): Promise<AuditEntry[]> {
+    const res = await axios.get(`${API_BASE}/audit/${caseId}`, {params:{limit:50, before}});
     return res.data;
   },
 };

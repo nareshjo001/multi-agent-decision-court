@@ -71,6 +71,14 @@ Your responsibility:
 """
 
 
+def compact_check(row):
+    """Send exact readings and contrary context once, without graph or snapshot duplication."""
+    return dict(target=row["target_id"], label=row["label"], status=row["status"], hard=row["hard"],
+                gaps=row["gaps"], context=row.get("context", []),
+                readings=[[c["evidence_id"], c["location"]["quote_line"], c["quote"], c["relation"]]
+                          for c in row["citations"]])
+
+
 class JudgeAgent:
     def __init__(self, provider: BaseLLMProvider):
         self.provider = provider
@@ -91,7 +99,7 @@ class JudgeAgent:
         )
 
         findings_summary = "\n".join([
-            json.dumps(f.metadata["verified_check"], ensure_ascii=False)
+            json.dumps(compact_check(f.metadata["verified_check"]), ensure_ascii=False, separators=(",", ":"))
             if "verified_check" in f.metadata else
             f"- [{f.agent}] Target {f.target_id}: {f.reason} (Status: {f.status}, Confidence: {f.confidence:.2f})"
             for f in findings

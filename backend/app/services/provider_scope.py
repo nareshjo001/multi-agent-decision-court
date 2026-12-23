@@ -77,7 +77,13 @@ def for_review(case):
     view.provider_scope = scope
     view.raw_text = None
     if case.intake_version:
+        withheld = {e.metadata.get("source_id") for e in view.evidence
+                    if e.evidence_id not in case.included_evidence_ids}
         view.evidence = [e for e in view.evidence if e.evidence_id in case.included_evidence_ids]
+        for item in view.evidence:
+            if item.metadata.get("source_id") in withheld or any(
+                    "no extractable text" in s for s in item.metadata.get("limitations", [])):
+                item.metadata["incomplete_scope"] = True
     if scope["mode"] == "LIVE":
         # Old records may have additional analysis that was never presented in the editor.
         view.initial_analysis = view.reasoning = None

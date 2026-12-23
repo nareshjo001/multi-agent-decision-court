@@ -27,15 +27,20 @@ class ReviewPlan:
         self.review, self.provider, self.budget = review, provider, budget
         case = review.case.model_copy(update={"evidence": list(review.sources.values())})
         self.case = case
+        self.mode = case.review_mode
         self.limit = asyncio.Semaphore(settings.MAX_PARALLEL_CHECKS)
         self.memory = CaseMemory(case_id=case.case_id, metadata={"run_id": review.run_id, "version": case.version})
         self.tasks = {}
         self.targets = sorted([*review.claims, *review.reqs])
         self.profile = RiskAnalystAgent.exposure(case)
         self.court = review.court
-        self.court.update(tasks=self.tasks, options=[], disputes=[], suggestions=[], critical_gaps=[],
+        self.court.update(route=self.mode, tasks=self.tasks, options=[], disputes=[], suggestions=[], critical_gaps=[],
                           opinions=[], open_assumptions=[a.statement for a in case.assumptions],
-                          material=bool(self.profile or case.risks or case.alternatives))
+                          complexity_reason=case.complexity_reason, priority=case.comparison_priority,
+                          material=bool(case.complexity_reason or case.risks or case.alternatives or
+                                        (self.profile and re.search(
+                                            r"\b(adopt|add|introduce|upgrade|replace|migrate|deploy|split|move|persist|build|new)\b",
+                                            case.proposed_decision, re.I))))
         ids = [*self.targets, *(a.assumption_id for a in case.assumptions),
                *(a.alt_id for a in case.alternatives), *(e.evidence_id for e in case.evidence)]
         if (len(ids) != len(set(ids)) or len(review.claims) != len(case.claims)
@@ -72,9 +77,10 @@ class ReviewPlan:
         task = self.tasks[role]
         message = f"{role} timed out" if isinstance(exc, TimeoutError) else f"{role} failed"
         task.update(status="failed", effect=message + ". No result used.")
-        if task["required"] or isinstance(exc, BudgetError):
+        if task["required"]:
             self.review.errors.append(str(exc) if isinstance(exc, BudgetError) else message)
         else:
+            task["effect"] += (" Budget limit." if isinstance(exc, BudgetError) else "")
             task["effect"] += " Optional advice unavailable. Verified checks remain unchanged."
 
     def finish(self):
@@ -166,6 +172,10 @@ class ReviewPlan:
         self.add("alternative_generator", self.targets + [a.alt_id for a in case.alternatives],
                  "Compare baseline, least change and proposal using measured effort.", prerequisites)
         self.contested = priorities(review)
+        if self.mode == "verified":
+            # Present focused local challenges only when a check is actually contested.
+            self.contested = [row for row in self.contested if row["conflict"] or row["gaps"]
+                              or row["status"] in ("UNSATISFIED", "CONTRADICTED")]
         ids = [r["target_id"] for r in self.contested]
         previous = ["risk_analyst", "alternative_generator"]
         for role, reason in [
@@ -175,10 +185,18 @@ class ReviewPlan:
                 ("cross_examiner", "Examine consequential conflicts first. Stop without new evidence.")]:
             self.add(role, ids, reason if ids else "No material risk or contested reading.", previous, skip=not ids)
             previous = [role]
-        self.add("judge", self.targets + [review.proposal], "Apply policy to every verified target.",
+        self.add("policy", self.targets + [review.proposal], "Apply verified checks and comparison rules.",
                  prerequisites + ["risk_analyst", "alternative_generator"] + (previous if ids else []))
+        self.add("judge", self.targets + [review.proposal], "Optional second reading of the checked facts.",
+                 prerequisites, optional=True)
         self.add("sensitivity", ids, "Suggest follow-up tests only." if ids else "No disputed condition to vary.",
-                 ["judge"], optional=True, skip=not ids)
+                 ["policy"], optional=True, skip=not ids)
+        for role in ("assumption_auditor", "logic_analyst", "theory_analyst", "judge", "sensitivity"):
+            task = self.tasks[role]
+            if task["status"] == "planned" and (self.mode == "verified" or
+                    (self.mode == "targeted" and role == "judge")):
+                task.update(status="skipped", reason="Optional advice disabled for this route.",
+                            effect="Verified local checks retained.")
 
     async def opinions(self):
         jobs = {
@@ -263,31 +281,40 @@ class ReviewPlan:
                           ids=issue["objection_sources"] + issue["response_sources"])
         self.finish()
 
-        event("JUDGING", "Checking feasibility and justification separately.", "judge")
-        material = review.selected_evidence()
-        client = self.client("judge", material)
-        client.header["comparison"] = self.court["options"]
-        client.header["assumptions_to_verify"] = self.court["open_assumptions"]
-        client.header["advisory_only"] = self.court["opinions"]
-        # Structure or prose may explain a gap. Label it separately from verified citations.
-        cited = {eid for f in review.findings for eid in f.evidence_ids}
-        client.header["unverified_excerpts"] = [
-            {"id": e.evidence_id, "content": e.content} for e in material if e.evidence_id not in cited]
-        judge = JudgeAgent(client)
-        pro = [a for a in memory.arguments if a.side == "PROSECUTION"]
-        defense = [a for a in memory.arguments if a.side == "DEFENSE"]
-        result = await self.run("judge", lambda: judge.adjudicate(
-            case=case.model_copy(deep=True), findings=[f.model_copy(deep=True) for f in review.findings],
-            prosecution_arguments=pro, defense_arguments=defense,
-            cross_examinations=memory.cross_examinations, reconciliations=reconciled))
-        self.finish()
-        if not result or getattr(result[0], "case_id", None) != case.case_id:
-            self.fail("judge", ValueError())
-        self.finish()
-        verdict = result[0]
+        event("JUDGING", "Checking feasibility and justification separately.", "policy")
+        result = None
+        if self.tasks["judge"]["status"] == "planned":
+            material = review.selected_evidence()
+            client = self.client("judge", material)
+            client.header["comparison"] = self.court["options"]
+            client.header["assumptions_to_verify"] = self.court["open_assumptions"]
+            client.header["advisory_only"] = self.court["opinions"]
+            # Structure or prose may explain a gap. Label it separately from verified citations.
+            cited = {eid for f in review.findings for eid in f.evidence_ids}
+            client.header["unverified_excerpts"] = [
+                {"id": e.evidence_id, "content": e.content} for e in material if e.evidence_id not in cited]
+            judge = JudgeAgent(client)
+            pro = [a for a in memory.arguments if a.side == "PROSECUTION"]
+            defense = [a for a in memory.arguments if a.side == "DEFENSE"]
+            result = await self.run("judge", lambda: judge.adjudicate(
+                case=case.model_copy(deep=True), findings=[f.model_copy(deep=True) for f in review.findings],
+                prosecution_arguments=pro, defense_arguments=defense,
+                cross_examinations=memory.cross_examinations, reconciliations=reconciled))
+        from app.schemas.court import Verdict
+        if not (result and isinstance(result[0], Verdict) and result[0].case_id == case.case_id):
+            if self.tasks["judge"]["status"] == "complete":
+                self.fail("judge", ValueError())
+            verdict = Verdict(case_id=case.case_id)
+        else:
+            verdict = result[0]
+        # Only the local policy can produce the published outcome.
+        self.tasks["policy"]["status"] = "running"
         review.decide(verdict)
-        self.note("judge", "REC-" + review.run_id, verdict.summary_verdict_rationale, verdict.verdict.value)
-        if self.contested:
+        self.tasks["policy"]["status"] = "complete"
+        if self.tasks["judge"]["status"] != "complete":
+            verdict.review["proposed_verdict"] = None
+        self.note("policy", "REC-" + review.run_id, verdict.summary_verdict_rationale, verdict.verdict.value)
+        if self.tasks["sensitivity"]["status"] == "planned":
             event("SENSITIVITY", "Suggesting follow-up questions. No changed inputs were tested.", "sensitivity")
             engine = SensitivityEngine(self.client("sensitivity"))
             suggested = await self.run("sensitivity", lambda: engine.run_sensitivity_analysis(
@@ -296,11 +323,16 @@ class ReviewPlan:
                 self.court["suggestions"] = [s.condition_tested for s in suggested[0].scenarios]
         self.finish()
         from app.decision_graph.incremental_engine import finish
+        for role, task in self.tasks.items():
+            calls = [c for c in review.calls if c["role"] == role]
+            task.update(calls=len(calls), input_estimate=sum(c["input_estimate"] for c in calls),
+                        verified_sources=sorted({eid for f in memory.findings if f.agent == role
+                                                 for eid in f.evidence_ids}))
         finish(review, verdict.review)
         verdict.review.update(review.state())
         review.record_recommendation(verdict.review)
         report = ReportGenerator.generate_report(case=case, verdict=verdict)
-        event("VERDICT_READY", f"Verdict delivered: {verdict.verdict.value}.", "judge")
+        event("VERDICT_READY", f"Verdict delivered: {verdict.verdict.value}.", "policy")
         return CourtExecutionResult(
             case_id=case.case_id, state=CaseState.VERDICT_READY, verdict=verdict, report=report,
             graph_data=review.graph.to_data().model_dump(), findings=memory.findings,

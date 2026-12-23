@@ -96,7 +96,18 @@ async def list_cases(offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, 
     totals = await db.execute(case_scope().with_only_columns(
         CaseDB.state, func.count(CaseDB.case_id)).group_by(CaseDB.state))
     counts = dict(totals.all())
-    return {"items": page.mappings().all(), "counts": counts, "total": sum(counts.values())}
+    items = [dict(row) for row in page.mappings()]
+    for item in items:
+        if item["state"] not in ("CLOSED", "HUMAN_REVIEW"):
+            continue
+        last = await db.scalar(select(AuditLogDB.details).where(
+            AuditLogDB.case_id == item["case_id"], AuditLogDB.event_type.like("HUMAN_REVIEW_%")
+        ).order_by(AuditLogDB.id.desc()).limit(1))
+        if last:
+            details = json.loads(last)
+            if details.get("version") == item["version"] and details.get("meaning"):
+                item["meaning"] = details["meaning"]
+    return {"items": items, "counts": counts, "total": sum(counts.values())}
 
 
 @router.get("/{case_id}")
@@ -163,8 +174,10 @@ def extract_selection(case, raw, name, info):
     for chunk in chunks:
         chunk.metadata.update(info.model_dump(exclude_none=True, exclude={"path"}))
         if info.origin == "measurement":
-            missing = [key for key in ("workload", "environment", "time_window", "units",
-                                       "percentile", "observed_at") if not getattr(info, key)]
+            fields = ["workload", "environment", "time_window", "units", "methodology", "observed_at"]
+            if "latency" in chunk.content.lower() and "p95" in chunk.content.lower():
+                fields.append("percentile")
+            missing = [key for key in fields if not getattr(info, key)]
             if missing:
                 chunk.metadata["limitations"].append("Unknown measurement fields: " + ", ".join(missing))
     return [chunk.to_evidence() for chunk in chunks]

@@ -60,8 +60,8 @@ def find_downstream_affected_nodes(graph: DecisionGraph, changed_node_ids: List[
 
 
 # Bump these when the deterministic rules or prompt templates change.
-POLICY_VERSION = "measurement-and-tradeoffs-2"
-PROMPT_VERSION = "technical-review-1"
+POLICY_VERSION = "measurement-and-tradeoffs-3"
+PROMPT_VERSION = "technical-review-2"
 
 
 def digest(value):
@@ -72,7 +72,8 @@ def dependencies(review, provider):
     from app.agents.judge import JUDGE_SYSTEM_PROMPT
 
     case = review.case
-    rules = dict(policy=POLICY_VERSION, prompt=PROMPT_VERSION, judge=digest(JUDGE_SYSTEM_PROMPT),
+    from datetime import date
+    rules = dict(route=case.review_mode, review_date=date.today().isoformat(), selection="qualified-lines-2", policy=POLICY_VERSION, prompt=PROMPT_VERSION, judge=digest(JUDGE_SYSTEM_PROMPT),
                  provider=case.provider_scope, model=provider.model_name,
                  timeout=settings.LLM_TIMEOUT_SECONDS, temperature=settings.TEMPERATURE,
                  retries=settings.LLM_MAX_RETRIES, token_limit=settings.LLM_RUN_TOKEN_LIMIT,
@@ -90,7 +91,9 @@ def dependencies(review, provider):
         inputs[key] = dict(snapshot=meta.get("snapshot"), revision=meta.get("revision"),
                            fingerprint=digest([source.content, meta]))
     inputs["workload"] = case.workload
-    inputs["options"] = [a.title for a in case.alternatives]
+    inputs["preferences"] = digest([case.comparison_priority, case.complexity_reason, case.known_gaps])
+    edges["preferences"].append("comparisons")
+    inputs["options"] = sorted([a.alt_id, a.title] for a in case.alternatives)
     targets = {**review.claims, **review.reqs}
     for item in case.assumptions:
         inputs[item.assumption_id] = digest(item.model_dump(mode="json"))
@@ -136,7 +139,7 @@ def prepare(review, provider, prior=None, force=False):
                     k for k, v in old["inputs"].items() if isinstance(v, dict) and "target" in v}):
                 raise ValueError()
             if prior["errors"] or any(prior["tasks"][role]["status"] != "complete" for role in (
-                    "judge", "evidence_investigator", "requirement_validator")):
+                    "policy", "evidence_investigator", "requirement_validator")):
                 raise ValueError()
             changed = {k for k in old["inputs"].keys() | deps["inputs"].keys()
                        if old["inputs"].get(k) != deps["inputs"].get(k)}
@@ -189,7 +192,7 @@ def finish(review, result):
     changes = []
     for key in sorted(before.keys() | after.keys()):
         a, b = before.get(key, {}), after.get(key, {})
-        if any(a.get(k) != b.get(k) for k in ("label", "status", "reason", "citations")):
+        if any(a.get(k) != b.get(k) for k in ("label", "status", "reason", "citations", "context")):
             changes.append(dict(target_id=key, label=(b or a)["label"], before=a.get("status"),
                                 after=b.get("status"), previous=a.get("reason"), current=b.get("reason")))
     impact["findings"] = changes if impact["previous_outcome"] else []

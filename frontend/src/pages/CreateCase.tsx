@@ -20,10 +20,43 @@ Gaps: No peak load comparison yet`;
 export function CreateCase() {
   const navigate = useNavigate();
   const [manual, setManual] = useState(false);
+  const [quick, setQuick] = useState(false);
   const [raw, setRaw] = useState('');
   const [form, setForm] = useState<FormState>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  async function guidedReview() {
+    setBusy(true);
+    setError('');
+    let draftId = '';
+    try {
+      const limit = 'p95 latency < 200 ms';
+      const draft = await apiClient.createCase({
+        title: 'Guided review · Redis or index', problem: 'Slow catalog search',
+        current_system: 'Direct database lookup', proposed_decision: 'Add Redis caching',
+        workload: '500 RPS', claims: [limit], alternatives: ['Index only'],
+        hard_requirements: [limit, 'Staleness <= 0 ms', 'Operational steps <= 6'],
+      });
+      draftId = draft.case_id;
+      const measured = {origin:'measurement', workload:'500 RPS', units:'ms', environment:'lab',
+        observed_at:'2025-12-01', time_window:'30 min', methodology:'Fixed catalog replay'};
+      const sources: [string, string, object][] = [
+        ['baseline', 'Current | p95 latency = 340 ms', {...measured, percentile:'p95'}],
+        ['redis', 'p95 latency = 90 ms', {...measured, workload:'50 RPS', percentile:'p95'}],
+        ['operations', 'Operational steps = 5\nIndex only | Operational steps = 2', {origin:'file'}],
+        ['index-speed', 'Index only | p95 latency = 160 ms', {...measured, percentile:'p95'}],
+        ['index-freshness', 'Index only | Staleness = 0 ms', measured],
+      ];
+      for (const [name, text, meta] of sources) {
+        const file = new File([text], name + '.txt', {type:'text/plain'});
+        const preview = await apiClient.uploadDocument(draftId, file, meta);
+        await apiClient.uploadDocument(draftId, file, meta, preview);
+      }
+      navigate('/cases/' + draftId);
+    } catch {
+      setError(draftId ? 'Sample partially saved. Open it in the portfolio to check sources.' : 'Sample unavailable.');
+    } finally { setBusy(false); }
+  }
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
@@ -37,17 +70,22 @@ export function CreateCase() {
   return <main className="mx-auto max-w-4xl space-y-6 px-5 py-10">
     <p className="text-xs uppercase tracking-widest text-indigo-300">Technical decision review</p>
     <h1 className="text-3xl font-bold">What change are you considering?</h1>
-    <p className="text-sm text-slate-400">Start a local draft. You can correct the details, add evidence and choose what the court may examine before starting a trial.</p>
-    <div className="flex gap-2">{['Narrative', 'Structured fields'].map((mode, i) =>
-      <button key={mode} className={manual === !!i ? actionStyle : 'rounded-lg bg-slate-800 px-5 text-sm'}
-        aria-pressed={manual === !!i} onClick={() => setManual(!!i)}>{mode}</button>)}</div>
+    <p className="text-sm text-slate-400">Save a draft on the application server. You can correct the details, add evidence and choose what the court may examine before starting a trial.</p>
+    <button type="button" className="text-sm text-indigo-300 underline" disabled={busy} onClick={guidedReview}>
+      Create guided Redis and index draft with five synthetic sources
+    </button>
+    <div className="flex flex-wrap gap-2">
+      <button className={quick ? actionStyle : 'rounded-lg bg-slate-800 px-5 py-2 text-sm'}
+        onClick={() => {setManual(true); setQuick(true);}}>Quick start</button>{['Narrative', 'Structured fields'].map((mode, i) =>
+      <button key={mode} className={!quick && manual === !!i ? actionStyle : 'rounded-lg bg-slate-800 px-5 text-sm'}
+        aria-pressed={!quick && manual === !!i} onClick={() => {setQuick(false); setManual(!!i);}}>{mode}</button>)}</div>
     <form onSubmit={submit} className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900 p-6">
-      {manual ? <DraftFields form={form} change={setForm}/> : <>
+      {manual ? <DraftFields compact={quick} form={form} change={setForm}/> : <>
         <label className="text-sm">Decision notes
           <textarea className={inputStyle} rows={13} required value={raw} placeholder={example} onChange={e => setRaw(e.target.value)}/>
         </label>
         <div className="flex flex-wrap justify-between gap-3 text-sm text-slate-400">
-          <span>Use labels for precise extraction. Plain prose becomes a suggestion.</span>
+          <span>The narrative sample has a missing benchmark. Use the guided example for a measured comparison.</span>
           <button type="button" className="text-indigo-300" onClick={() => setRaw(example)}>Use sample</button>
         </div>
       </>}

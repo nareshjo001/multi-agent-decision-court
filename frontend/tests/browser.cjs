@@ -133,7 +133,7 @@ async function exercise(page) {
   assert(secondText.includes('Index only | p95 latency = 160 ms') && secondText.includes('Index only | Staleness = 0 ms'));
   console.log('PASS Redis and index trials', first.run_id, second.run_id);
   await page.goto(origin + key);
-  await button('What-If Sandbox').click();
+  await button('What changed').click();
   await page.getByLabel('Change one input').selectOption(second.input.requirements[0].req_id);
   await page.getByLabel('Proposed value').fill('100');
   const confirm = page.getByLabel('Confirm 200');
@@ -156,12 +156,12 @@ async function exercise(page) {
   await stop();
   await start();
   await page.reload();
-  await button('Verdict & Report').click();
+  await button('Decision').click();
   await page.getByRole('heading', {name: 'Simpler alternative available'}).waitFor();
   const download = page.waitForEvent('download');
   await button('Download Markdown ADR').click();
   assert.equal(fs.readFileSync(await (await download).path(), 'utf8'), secondText);
-  await button('What-If Sandbox').click();
+  await button('What changed').click();
   await page.getByRole('button', {name: /Open requirement/}).click();
   await visible('Recommendation changed');
   const reopened = await get(key + '/runs/' + second.run_id + '/scenarios/' + scenario.scenario_id);

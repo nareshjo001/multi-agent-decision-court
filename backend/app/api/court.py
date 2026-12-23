@@ -3,7 +3,7 @@ import asyncio
 import json
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select, update
@@ -257,17 +257,26 @@ async def start_court_session(
 
 
 @router.get("/{case_id}/runs")
-async def list_runs(case_id: str, db: AsyncSession = Depends(get_db)):
+async def list_runs(case_id: str, db: AsyncSession = Depends(get_db),
+                    limit: int | None = Query(None, ge=1, le=100), offset: int = Query(0, ge=0)):
     case = await require_case(db, case_id)
     columns = [getattr(CourtRunDB, key) for key in runs.SUMMARY_FIELDS]
-    records = (await db.scalars(runs.runs(case_id).options(load_only(*columns)))).all()
+    query = runs.runs(case_id).options(load_only(*columns)).offset(offset)
+    records = (await db.scalars(query.limit(limit + 1) if limit else query)).all()
+    more = bool(limit and len(records) > limit)
+    if more:
+        records = records[:limit]
     # Descending insertion sequence breaks timestamp ties. At most one trial can run.
     latest = next((r.run_id for r in records if r.status == "COMPLETED"), None)
-    legacy = [] if auth.shared() else (await db.scalars(select(VerdictDB).where(
+    if offset or (not latest and more):
+        latest = await db.scalar(runs.runs(case_id).with_only_columns(CourtRunDB.run_id)
+                                 .where(CourtRunDB.status == "COMPLETED").limit(1))
+    legacy = [] if auth.shared() or offset else (await db.scalars(select(VerdictDB).where(
         VerdictDB.case_id == case_id,
         ~VerdictDB.verdict_id.in_(select(CourtRunDB.verdict_id).where(CourtRunDB.verdict_id.is_not(None))),
     ).order_by(VerdictDB.created_at.desc(), VerdictDB.verdict_id.desc()))).all()
     return {"version": case.version, "state": case.state,
+            **({"has_more": more} if limit else {}),
             "runs": [runs.summary(r) for r in records], "latest_completed_run_id": latest,
             "legacy_verdicts": [{"verdict_id": v.verdict_id, "version": v.version,
                                  "verdict": json.loads(v.verdict_json),
@@ -275,11 +284,16 @@ async def list_runs(case_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/{case_id}/runs/{run_id}")
-async def get_run(case_id: str, run_id: str, db: AsyncSession = Depends(get_db)):
+async def get_run(case_id: str, run_id: str, db: AsyncSession = Depends(get_db), compact: bool = False):
     run = await decision_record.find_run(db, case_id, run_id)
     human = await decision_record.human_decision(db, run)
     snapshot = json.loads(run.snapshot_json)
     record = decision_record.markdown(run, snapshot, human) if snapshot.get("report") else None
+    if compact:
+        # The workspace renders the assembled record and verified rows in verdict.review.
+        # Avoid also transmitting duplicate Markdown and internal findings.
+        snapshot.pop("report", None)
+        snapshot.pop("findings", None)
     return {**runs.summary(run), "input": decision_record.approved_input(run),
             "configuration": json.loads(run.config_json), "snapshot": snapshot,
             "human_review": human, "record": record}
@@ -323,7 +337,16 @@ async def get_verdict(case_id: str, db: AsyncSession = Depends(get_db)):
             "verdict": data["verdict"], "historical_details": data.get("historical_details")}
 
 
+@router.get("/{case_id}/runs/{run_id}/review-preview")
+async def preview_evidence(case_id: str, run_id: str, db: AsyncSession = Depends(get_db)):
+    run = await decision_record.find_run(db, case_id, run_id)
+    if run.status != "COMPLETED":
+        raise HTTPException(409, "No completed review.")
+    return decision_record.evidence_view(run)
+
+
 class Assignment(BaseModel):
+    share_evidence: bool = False
     reviewer_id: str | None = Field(pattern=auth.IDENTIFIER)
 
 
@@ -333,9 +356,11 @@ async def assign_reviewer(case_id: str, run_id: str, req: Assignment, db: AsyncS
         raise HTTPException(404)
     case = await require_case(db, case_id)
     run, _ = await runs.current_result(db, case)
-    if case.state != "VERDICT_READY" or run.run_id != run_id:
+    if case.state != "VERDICT_READY" or not run or run.run_id != run_id:
         raise HTTPException(409, "Select the current unreviewed result.")
     if req.reviewer_id is not None:
+        if req.share_evidence and not decision_record.evidence_view(run):
+            raise HTTPException(409, "Recheck this version before granting access.")
         reviewer = auth.directory().get(req.reviewer_id)
         if not reviewer or reviewer.organization_id != case.organization_id or reviewer.role != "REVIEWER":
             raise HTTPException(404, "Reviewer unavailable.")
@@ -350,14 +375,14 @@ async def assign_reviewer(case_id: str, run_id: str, req: Assignment, db: AsyncS
     if not changed.rowcount:
         raise HTTPException(409, "Refresh the current review.")
     db.add(runs.audit(run, "REVIEW_ASSIGNED" if req.reviewer_id else "REVIEW_REVOKED",
-                      reviewer_id=req.reviewer_id))
+                      reviewer_id=req.reviewer_id, share_evidence=bool(req.reviewer_id and req.share_evidence)))
     await db.commit()
     return {"reviewer_id": req.reviewer_id}
 
 
 @router.get("/reviews/pending")
 async def pending_reviews(db: AsyncSession = Depends(get_db)):
-    """Expose only the decision under review. No original input, history, reports or traces."""
+    """Summary by default. Evidence requires a current explicit grant."""
     if not auth.shared():
         raise HTTPException(404)
     query = auth.case_scope(review=True).join(CourtRunDB, CourtRunDB.run_id == CaseAccessDB.run_id).where(
@@ -371,7 +396,10 @@ async def pending_reviews(db: AsyncSession = Depends(get_db)):
         items.append(dict(title=title, case_id=run.case_id, run_id=run.run_id, version=run.version,
                           problem=decision["problem"], proposal=decision["proposed_decision"],
                           verdict_id=run.verdict_id, recommendation=verdict["verdict"],
-                          rationale=verdict["summary_verdict_rationale"]))
+                          rationale="Review the recommendation with its owner or request evidence."))
+        if await decision_record.evidence_grant(db, run):
+            items[-1].update(evidence=decision_record.evidence_view(run),
+                             rationale=verdict["summary_verdict_rationale"])
     return items
 
 

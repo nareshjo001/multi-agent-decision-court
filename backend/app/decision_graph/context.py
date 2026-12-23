@@ -2,7 +2,7 @@
 import json
 
 from app.config import settings
-from app.decision_graph.checks import LIMIT, FACT, quantity, structure_only
+from app.decision_graph.checks import LIMIT, FACT, quantity, structure_only, contextual, normalize_limit
 from app.evidence.doc_ingestion import DocumentChunk
 from app.rag.retrieval import BM25Retriever
 
@@ -47,7 +47,7 @@ class ContextSelector:
             }:
                 self.edges.setdefault(edge.target, {})[edge.source] = edge.relation.value
 
-    def select(self, target, *, keyword_only=False):
+    def select(self, target, *, keyword_only=False, metric_only=False):
         claim = hasattr(target, "claim_id")
         key = target.claim_id if claim else target.req_id
         text = target.statement if claim else target.description
@@ -59,7 +59,7 @@ class ContextSelector:
         hard = list(header["hard"])
         proposal = "DEC-" + self.case.case_id
         path = f"{key} INFORMS {proposal}" if claim else f"{key} <- REQUIRES {proposal}"
-        limit = LIMIT.fullmatch(text.strip())
+        limit = LIMIT.fullmatch(normalize_limit(text))
         measure = quantity(limit) if limit else None
         metric = measure[0] if measure else None
         contrary = ("below misses insufficient slower" if limit and limit["op"].lower() in
@@ -105,6 +105,13 @@ class ContextSelector:
                 hits = {"sole confirmed excerpt": 0}
             lines = item.content.splitlines()
             exact = [i for i, line in enumerate(lines) if metric and metric_of(line) == metric]
+            qualifiers = [i for i, line in enumerate(lines) if not keyword_only and contextual(line, metric)]
+            if qualifiers:
+                exact = sorted(set(exact + qualifiers))
+                hits = {**hits, "qualifying context": 1}
+            if metric_only:
+                hits, link = {}, None
+                exact = [i for i, line in enumerate(lines) if metric and metric_of(line) == metric]
             if not (hits or link or (exact and not keyword_only)):
                 record["excluded"].append(dict(evidence_id=eid, reason="no matching terms or target link",
                                                **{k: m.get(k) for k in ("path", "source_id", "page", "line_start",
@@ -136,7 +143,8 @@ class ContextSelector:
             differences["workload"].add(self.case.workload.casefold())
         for _, ref, item, essential in sorted(candidates, key=lambda x: x[0]):
             m = item.metadata
-            fingerprint = (item.content.strip(), m.get("origin"),
+            fingerprint = (item.content.strip(), m.get("source_id") if qualifiers else None,
+                           m.get("incomplete_scope"), m.get("valid_until"), m.get("origin"),
                            structure_only(m), *(m.get(k) for k in (*differences, "units", "percentile")))
             if fingerprint in seen:
                 record["excluded"].append({**ref, "reason": "duplicate passage"})

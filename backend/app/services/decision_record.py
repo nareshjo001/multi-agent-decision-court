@@ -38,9 +38,45 @@ def approved_input(run):
     return data
 
 
+def evidence_view(run):
+    """Exact permitted lines from the selected immutable run. No raw uploads or private notes."""
+    review = json.loads(run.snapshot_json)["verdict"].get("review") or {}
+    if not review.get("route") or review.get("errors") or not review.get("checks"):
+        return None
+    checks = []
+    for row in review["checks"]:
+        quotes = [dict(option=c["option"], line=c["location"]["quote_line"], quote=c["quote"],
+                       evidence_id=c["evidence_id"], result=c["relation"],
+                       conditions={k: c["location"].get(k) for k in
+                                   ("workload", "environment", "observed_at", "time_window", "methodology")})
+                  for c in row["citations"]]
+        checks.append(dict(label=row["label"], status=row["status"], hard=row["hard"],
+                           readings=quotes, context=row.get("context", []), gaps=row["gaps"]))
+    return dict(rationale=review["reason"], checks=checks, unknowns=review["unknowns"], objection=review["objection"],
+                selected=review.get("selected_option"), next_check=review["next_check"],
+                comparison=[dict(option=x["option"], unmet=x["unmet"]) for x in review["options"]])
+
+
+def assignment(case_id):
+    return select(AuditLogDB).where(
+        AuditLogDB.case_id == case_id, AuditLogDB.event_type.in_(("REVIEW_ASSIGNED", "REVIEW_REVOKED"))
+    ).order_by(AuditLogDB.id.desc()).limit(1)
+
+
+async def evidence_grant(db, run):
+    entry = await db.scalar(assignment(run.case_id))
+    details = json.loads(entry.details) if entry else {}
+    if (entry and entry.event_type == "REVIEW_ASSIGNED" and details.get("share_evidence") is True
+            and details.get("reviewer_id") == actor().user_id and details.get("run_id") == run.run_id):
+        return entry.id
+    return None
+
+
 def decision(run, review):
     label = json.loads(run.snapshot_json)["verdict"]["verdict"]
-    if review.action != "ACCEPT":
+    if review.action == "ACKNOWLEDGE":
+        meaning = "Summary acknowledged. No technical approval."
+    elif review.action != "ACCEPT":
         meaning = "Revision requested" if review.action == "MODIFY" else "Recommendation rejected"
     elif label == "INSUFFICIENT_EVIDENCE":
         meaning = "Evidence gap acknowledged. No technical approval."
@@ -82,7 +118,7 @@ async def submit(db, case_id, req):
     if not req.action or not req.notes.strip():
         raise HTTPException(422, "Choose a decision and enter review notes.")
     reason = (req.override_reason or "").strip()
-    if req.action.value != "ACCEPT" and not reason:
+    if req.action.value not in ("ACCEPT", "ACKNOWLEDGE") and not reason:
         raise HTTPException(422, "Explain the modification or rejection.")
     # Check the latest run again in the write, including same-version reruns.
     current = runs.runs(case_id).with_only_columns(CourtRunDB.run_id).limit(1).scalar_subquery()
@@ -92,7 +128,14 @@ async def submit(db, case_id, req):
             CaseAccessDB.case_id == case_id, CaseAccessDB.organization_id == actor().organization_id,
             CaseAccessDB.owner_id == case.created_by, CaseAccessDB.reviewer_id == actor().user_id,
             CaseAccessDB.run_id == run.run_id).exists()
-    state = "CLOSED" if req.action.value == "ACCEPT" else "HUMAN_REVIEW"
+        if req.action.value == "ACCEPT":
+            permission = await evidence_grant(db, run)
+            if not permission or not evidence_view(run):
+                raise HTTPException(403, "Deciding evidence unavailable. Acknowledge or request clarification.")
+            # Recheck even when an owner narrows the grant to the same reviewer and run.
+            current_permission = assignment(case_id).with_only_columns(AuditLogDB.id).scalar_subquery()
+            grant = grant & (current_permission == permission)
+    state = "CLOSED" if req.action.value in ("ACCEPT", "ACKNOWLEDGE") else "HUMAN_REVIEW"
     changed = await db.execute(update(CaseDB).where(
         CaseDB.case_id == case_id, CaseDB.version == run.version,
         CaseDB.state == "VERDICT_READY", current == run.run_id, grant
@@ -102,6 +145,7 @@ async def submit(db, case_id, req):
     row = HumanReviewDB(review_id=generate_id("REV"), case_id=case_id, reviewer_id=actor().user_id,
                         action=req.action.value, notes=req.notes.strip(), override_reason=reason or None)
     db.add_all([row, runs.audit(run, "HUMAN_REVIEW_" + row.action,
+                               meaning=decision(run, row)["meaning"],
                                review_id=row.review_id, verdict_id=run.verdict_id)])
     await db.commit()
     return {**decision(run, row), "new_state": state, "message": "Human decision recorded."}

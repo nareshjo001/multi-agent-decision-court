@@ -174,6 +174,9 @@ class AgentFinding(BaseModel):
 # Module 3: Universal Case Input
 class DecisionCase(BaseModel):
     intake_version: int = 0
+    review_mode: str = "verified"
+    comparison_priority: str = ""
+    complexity_reason: str = ""
     raw_text: Optional[str] = None
     current_system: Optional[str] = None
     target_metric: Optional[str] = None

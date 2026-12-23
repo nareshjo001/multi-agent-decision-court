@@ -94,6 +94,7 @@ export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded,
         {origin === 'measurement' && <div className="grid gap-3 sm:grid-cols-2">
           {field('workload','Workload')}{field('environment','Environment')}{field('time_window','Time window')}{field('methodology','Test method')}
           {field('units','Units')}{field('percentile','Percentile')}{field('observed_at','Observation date and time')}
+          {field('valid_until','Valid through (optional YYYY-MM-DD)')}
         </div>}
       </fieldset>
       {preview && <>

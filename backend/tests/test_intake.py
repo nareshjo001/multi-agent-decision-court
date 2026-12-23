@@ -239,6 +239,7 @@ async def test_a06_recording_provider(client, monkeypatch, tmp_path):
     payload["included_evidence_ids"] = payload["included_evidence_ids"][:1]
     assert (await client.post(path + "/confirm", json=payload)).status_code == 409
     assert not calls
+    payload["review_mode"] = "full"
     payload["allow_live"] = True
     assert (await client.post(path + "/confirm", json=payload)).status_code == 200
     assert not calls

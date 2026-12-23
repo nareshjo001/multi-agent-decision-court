@@ -35,6 +35,7 @@ def example():
     other = item("Unrelated design notes", "noise")
     hidden = item("Cost = 42", "withheld")
     return DecisionCase(
+        review_mode="full",
         problem="Search performance", proposed_decision="Add cache", intake_version=2,
         confirmed=True, version=4, case_id="CASE-demo",
         claims=[Claim(claim_id="C-price", statement="Cost <= 10", source_evidence_ids=[linked.evidence_id])],
@@ -154,7 +155,7 @@ async def test_a11_api_six_targets_unlinked_conflict_and_tiny_limit(monkeypatch)
             draft = (await client.get(path)).json()["data"]
             ids = [e["evidence_id"] for e in draft["evidence"]]
             approved = await client.post(path + "/confirm", json={
-                "version": draft["version"], "included_evidence_ids": ids[:2], "claim_sources": [ids[:1]],
+                "version": draft["version"], "review_mode": "full", "included_evidence_ids": ids[:2], "claim_sources": [ids[:1]],
                 "provider_scope": (await client.get("/api/health")).json()["provider_scope"]})
             assert approved.status_code == 200
             trial = (await client.post(path + "/court/start")).json()
@@ -341,7 +342,8 @@ def test_a12_convert_compatible_units_only():
     case.workload = "300 RPS"
     claim = Claim(statement="p95 latency <= 200 ms")
     ev = item("p95 latency = 0.18 s", "timer")
-    ev.metadata.update(percentile="p95", workload="300 RPS", units="s")
+    ev.metadata.update(origin="measurement", methodology="fixed replay", environment="lab",
+                       observed_at="2025-01-01", time_window="10 min", percentile="p95", workload="300 RPS", units="s")
     check = assess(case, "run", claim, [ev])
     assert check.citations[0].meets and float(check.citations[0].value) == 180
     ev.metadata["units"] = "ms"
@@ -377,7 +379,7 @@ async def test_a12_approval_does_not_authorize_a_new_model(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a11_late_limit_prevents_ready_and_keeps_evidence(monkeypatch):
+async def test_a11_late_advisory_limit_preserves_verified_result(monkeypatch):
     from app.orchestration.court_orchestrator import CourtOrchestrator, IncompleteCourt
     from app.services.llm_provider import MockLLMProvider
 
@@ -389,11 +391,11 @@ async def test_a11_late_limit_prevents_ready_and_keeps_evidence(monkeypatch):
     assert len(judge["source_ranges"]) == 2
     monkeypatch.setattr(settings, "LLM_RUN_TOKEN_LIMIT",
                         sum(c["input_estimate"] + c["output_reserve"] for c in calls) - 1)
-    with pytest.raises(IncompleteCourt) as stopped:
-        await run.execute_court_session(example(), "RUN-stop")
-    partial = stopped.value.review
-    assert partial.rows and partial.calls[-1]["status"] == "blocked"
-    assert not partial.graph.get_node("REC-RUN-stop")
+    retained = (await run.execute_court_session(example(), "RUN-stop")).verdict.review
+    assert retained["calls"][-1]["status"] == "blocked"
+    assert retained["outcome"] == first.verdict.review["outcome"]
+    assert retained["checks"] and retained["tasks"]["policy"]["status"] == "complete"
+    assert retained["tasks"][retained["calls"][-1]["role"]]["status"] == "failed"
 
 
 def test_a10_new_version_and_overlapping_passages():

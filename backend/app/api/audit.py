@@ -4,7 +4,7 @@ Implements Module 37 (Audit Trail).
 """
 
 import json
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,12 +22,15 @@ router = APIRouter(prefix="/api/audit", tags=["Audit"])
 
 
 @router.get("/{case_id}")
-async def get_case_audit_logs(case_id: str, db: AsyncSession = Depends(get_db)):
+async def get_case_audit_logs(case_id: str, db: AsyncSession = Depends(get_db),
+                              limit: int | None = Query(None, ge=1, le=200),
+                              before: int | None = Query(None, ge=1)):
     await require_case(db, case_id)
-    result = await db.execute(
-        select(AuditLogDB).where(AuditLogDB.case_id == case_id).order_by(AuditLogDB.id.asc())
-    )
-    logs = result.scalars().all()
+    query = select(AuditLogDB).where(AuditLogDB.case_id == case_id)
+    if before is not None:
+        query = query.where(AuditLogDB.id < before)
+    logs = (await db.scalars(query.order_by(AuditLogDB.id.desc()).limit(limit))).all()
+    logs.reverse()
     return [
         {
             "id": l.id,

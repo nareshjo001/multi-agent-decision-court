@@ -18,7 +18,8 @@ from app.schemas.enums import EdgeType, VerdictStatus
 
 def source(text, name="bench.txt", workload="300 RPS"):
     ev = DocumentParser.parse_file(text.encode(), name)[0].to_evidence()
-    ev.metadata.update(workload=workload, revision="r1", units="ms", percentile="p95")
+    ev.metadata.update(origin="measurement", methodology="fixed replay", environment="lab",
+                       observed_at="2025-01-01", time_window="10 min", workload=workload, revision="r1", units="ms", percentile="p95")
     return ev
 
 
@@ -131,14 +132,14 @@ async def prepare(client, cost, extra=None):
     path = "/api/cases/" + case["case_id"]
     text = "Current | p95 latency = 250 ms\np95 latency = 180 ms\n" + cost
     meta = dict(origin="measurement", workload="300 RPS", units="ms", environment="staging",
-                percentile="p95", revision="r2", time_window="10 min", observed_at="2026-10-05")
+                percentile="p95", methodology="fixed replay", revision="r2", time_window="10 min", observed_at="2026-10-05")
     added = await client.post(path + "/upload", files={"file": ("run.txt", text.encode())},
                               data={"metadata": json.dumps(meta)})
     assert added.status_code == 200
     data = (await client.get(path)).json()["data"]
     ids = [e["evidence_id"] for e in data["evidence"]]
     payload = {"version": data["version"], "included_evidence_ids": ids, "claim_sources": [ids],
-               "provider_scope": (await client.get("/api/health")).json()["provider_scope"]}
+               "review_mode": "full", "provider_scope": (await client.get("/api/health")).json()["provider_scope"]}
     saved = await client.post(path + "/confirm", json=payload)
     assert saved.status_code == 200
     return path
@@ -273,11 +274,12 @@ async def test_failed_judge_keeps_verified_checks(client, monkeypatch):
         raise RuntimeError("unavailable")
 
     monkeypatch.setattr(JudgeAgent, "adjudicate", fail)
-    assert (await client.post(path + "/court/start")).status_code == 503
-    partial = (await client.get(path + "/findings")).json()
-    assert partial["review"]["errors"]
-    assert any(c["status"] == "UNSATISFIED" for c in partial["review"]["checks"])
-    assert not any(n["node_type"] == "RECOMMENDATION" for n in partial["graph"]["nodes"])
+    result = await client.post(path + "/court/start")
+    assert result.status_code == 200
+    state = result.json()["verdict"]["review"]
+    assert state["tasks"]["judge"]["status"] == "failed"
+    assert state["outcome"] == "NOT_JUSTIFIED" and not state["errors"]
+    assert any(c["status"] == "UNSATISFIED" for c in state["checks"])
     assert (await client.post(path + "/review", json={"notes": "sign"})).status_code == 409
 
 

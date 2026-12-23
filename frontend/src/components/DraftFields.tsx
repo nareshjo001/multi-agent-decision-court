@@ -33,11 +33,13 @@ function fromDraft(d: DecisionCaseData): FormState {
   };
 }
 
-export function DraftFields({ form, change, inferred = [] }: {
+export function DraftFields({ form, change, inferred = [], compact = false }: {
+  compact?: boolean;
   form: FormState; change: (data: FormState) => void; inferred?: string[];
 }) {
   return <div className="grid gap-4 sm:grid-cols-2">
     {(Object.keys(labels) as Key[]).map(key => {
+      if (compact && !['problem','proposed_decision','workload','claims','hard_requirements'].includes(key)) return null;
       const required = key === 'problem' || key === 'proposed_decision';
       return <label key={key} className={'text-sm text-slate-300 ' + (key === 'claims' ? 'sm:col-span-2' : '')}>
         {labels[key]}{required && ' *'}
@@ -55,7 +57,7 @@ export function ProviderBanner({ scope }: {scope: ProviderScope}) {
   return <div className="rounded-xl border border-amber-400/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-200 break-words">
     <strong>{scope.mode === 'DEMO' ? 'DEMO · Simulated output' : 'LIVE · External processing'}</strong>
     <span className="ml-3">{scope.provider} / {scope.model}{scope.fallback && ' (permitted fallback ' + scope.fallback + ')'} · {scope.destination}</span>
-    <p className="mt-1 text-xs">Only confirmed decision fields and selected excerpts enter the review. Original notes stay local. Check any wording copied into the fields.</p>
+    <p className="mt-1 text-xs">Only confirmed decision fields and selected excerpts enter the review. The server stores drafts and history. Assigned reviewers see a summary and any evidence you explicitly share. Check any wording copied into the fields.</p>
   </div>;
 }
 
@@ -78,6 +80,9 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
     setForm(next);
     setConsent(false);
   }
+  const [priority, setPriority] = useState(d.comparison_priority || '');
+  const [complexity, setComplexity] = useState(d.complexity_reason || '');
+  const [route, setRoute] = useState(d.review_mode || 'verified');
   const [consent, setConsent] = useState(false);
   const version = useRef(item.version);
   useEffect(() => {
@@ -109,7 +114,8 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
     try {
       await apiClient.confirm(item.case_id, {
         version: item.version, edits: toDraft(form), included_evidence_ids: included,
-        provider_scope: scope, allow_live: consent,
+        provider_scope: scope, allow_live: consent, review_mode: route,
+        comparison_priority: priority, complexity_reason: complexity,
         claim_sources: claims.map((_, i) => (links[i] ?? []).filter(id => included.includes(id))),
       });
       onConfirmed();
@@ -123,7 +129,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       <h2 className="text-xl font-bold">Review the decision · Version {item.version}</h2>
       <p className="mt-2 text-sm text-slate-400">Add sources in Evidence. Check each new excerpt to include it. Check supplied fields and suggestions, then confirm a new version. Empty optional fields stay unknown.</p>
       {d.raw_text && <details className="mt-3 text-sm text-indigo-300">
-        <summary className="cursor-pointer">Original narrative · local only</summary>
+        <summary className="cursor-pointer">Original narrative · saved with this draft</summary>
         <pre className="mt-3 whitespace-pre-wrap break-words text-slate-300">{d.raw_text}</pre>
       </details>}
     </div>
@@ -133,6 +139,14 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       <p className="mt-3">For <code>p95 latency &lt;= 200 ms</code>, add a measurement with the same workload, units and percentile. Link it to the claim below. On separate lines, enter <code>Current | p95 latency = 250 ms</code> and <code>p95 latency = 180 ms</code>.</p>
       <p className="mt-3">This bounded check covers cost, latency, staleness, throughput, restart survival and operational steps. For immediate freshness, use <code>Staleness &lt;= 0 ms</code> with a dated measurement, workload, environment, time window and test method. Label alternative readings with their exact option name followed by a vertical bar. Unmatched text stays unverified.</p>
     </details>
+    {d.title === 'Guided review · Redis or index' && <aside className="rounded-lg bg-indigo-950 p-4 text-sm">
+      First include the baseline, Redis and operations excerpts. Check the load mismatch.
+      Then review this draft again with both index measurements included. Open What changed and
+      tighten the hard latency requirement from 200 to 100 ms. Compare the saved decisions.
+    </aside>}
+    <p className="text-sm text-slate-300">Unresolved assumptions and gaps block approval.
+      For a nonblocking note, use “Informational: note because reason”. For a support charge,
+      specify “Monthly cost including support &lt;= $10” or “Monthly cost excluding support &lt;= $10”.</p>
     <DraftFields form={form} change={updateForm} inferred={d.inferred_fields}/>
     {(!form.target_metric?.trim() || !form.workload?.trim()) &&
       <p className="text-sm text-amber-300">If performance determines this choice, specify the target and workload. You can continue with these unknown.</p>}
@@ -152,6 +166,9 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
     {claims.map((text, i) => <div key={i} id={'claim-input-' + d.claims[i]?.claim_id} tabIndex={-1} className="space-y-2 rounded-lg bg-slate-950 p-4 text-sm">
       <div className="text-xs uppercase text-indigo-300">{d.claims[i]?.origin || 'supplied'} {d.claims[i]?.source_line && ' · narrative line ' + d.claims[i].source_line}</div>
       <p>{text}</p>
+      {/percentile (response time|latency)|milliseconds?/i.test(text) && <p className="text-amber-200">
+        Confirm interpretation · {text.replace(/^(?:keep (?:the )?)?(\d{2})th percentile (?:response time|latency)\b/i, 'p$1 latency').replace(/\bmilliseconds?\b/gi, 'ms')}
+      </p>}
       {d.claims[i]?.original_statement && d.claims[i].original_statement !== text &&
         <p className="text-xs text-slate-400">Original wording · {d.claims[i].original_statement}</p>}
       {!!selected.length && <label className="block text-slate-400">Source excerpts for this claim · select any that apply
@@ -169,6 +186,27 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
         }}>Remove incorrect link · {e.source_reference}</button>)}
       {!!selected.length && <p className="text-xs text-slate-400">Removing a link keeps the excerpt searchable. Uncheck the excerpt above to exclude it from the new version.</p>}
     </div>)}
+    <details className="rounded-lg border border-slate-700 p-4 text-sm">
+      <summary className="cursor-pointer text-indigo-200">Comparison priorities and added complexity</summary>
+      <label className="mt-3 block">When eligible options trade off, prefer
+        <select value={priority} className={inputStyle} onChange={e => {setPriority(e.target.value); setConsent(false);}}>
+          <option value="">Show trade-offs without choosing</option>
+          <option value="latency">Latency</option><option value="cost">Cost</option>
+          <option value="operational steps">Operational steps</option>
+        </select>
+      </label>
+      <label className="mt-3 block">Additional burden that requires a simpler comparison
+        <input className={inputStyle} value={complexity} maxLength={240} placeholder="Optional · e.g. on-call support"
+          onChange={e => {setComplexity(e.target.value); setConsent(false);}}/>
+      </label>
+    </details>
+    <label className="block text-sm">Review mode
+      <select className={inputStyle} value={route} onChange={e => {setRoute(e.target.value); setConsent(false);}}>
+        <option value="verified">Verified checks · no model calls</option>
+        <option value="targeted">Experimental · targeted advice for unresolved questions</option>
+        <option value="full">Experimental · full court with advisory judge</option>
+      </select>
+    </label>
     {scope.mode === 'LIVE' && <label className="flex items-center gap-2 text-sm"><input type="checkbox" required checked={consent}
       onChange={ev => setConsent(ev.target.checked)}/>Allow this provider to process these fields and selected excerpts for this version, including retries and What-If.</label>}
     {error && <p role="alert" className="text-rose-300">{String(error)}</p>}

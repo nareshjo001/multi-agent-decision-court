@@ -46,12 +46,12 @@ def apply_tradeoffs(review, outcome):
             gaps.append("Measure a simpler option before accepting the added complexity. " +
                         court["options"][1]["test"])
     if gaps:
-        outcome.update(outcome="INSUFFICIENT_EVIDENCE", label="Insufficient evidence",
+        outcome.update(selected_option=None, selected_option_id=None, outcome="INSUFFICIENT_EVIDENCE", label="Insufficient evidence",
                        justification="INSUFFICIENT", reason=gaps[0], objection=gaps[0],
                        next_check=gaps[0], reversal="Reconsider after resolving the decisive gaps. " + proposal["reversal"])
         outcome["unknowns"].extend(g for g in gaps if g not in outcome["unknowns"])
     elif outcome["outcome"] == "SIMPLER_ALTERNATIVE":
-        winner = next(o for o in court["options"] if comparison(review.rows, o["option"]))
+        winner = next(o for o in court["options"] if o["option"] == outcome["selected_option"])
         outcome["next_check"] = winner["test"]
     elif court["disputes"]:
         outcome["objection"] = court["disputes"][0]["objection"]

@@ -221,7 +221,15 @@ def draft_adr(case, verdict):
         f"> **{mode}** | {scope.get('model', '')} | {scope.get('destination', '')}",
         f"# Draft Architecture Decision Record — {case.title}",
         f"Case {case.case_id} · Version {case.version} · Run {review['run_id']}",
-        "## Context", case.problem, f"Current system — {case.current_system or 'Unknown'}",
+        "## Decision at a glance", f"**{review['label']}**", review["reason"],
+        "Strongest objection — " + review["objection"],
+        "Next test — " + review["next_check"], "Reopen when — " + review["reversal"],
+        *["- " + gap for gap in review["unknowns"][:3]],
+        *[f"- {n['evidence_id']} line {n['line']} · {n['quote']}"
+          for row in review["checks"] for n in row.get("context", [])[:3]][:5],
+        "## Technical appendix", "## Context", case.problem,
+        "Priority — " + (case.comparison_priority or "No automatic trade-off"),
+        "Added burden — " + (case.complexity_reason or "None specified"), f"Current system — {case.current_system or 'Unknown'}",
         f"Workload — {case.workload or 'Unknown'}",
         f"Target — {case.target_metric or 'Unknown'} {case.units or ''}",
         f"Proposal — {case.proposed_decision}", case.context or "",
@@ -235,6 +243,8 @@ def draft_adr(case, verdict):
         lines.append(f"- {kind} · {row['target_id']} · {row['label']} — {row['status']}")
         lines.extend(f"  - {r['relation']} · {r['evidence_id']} · {r['reason']}" for r in row["citations"])
         lines.extend(f"  - {gap}" for gap in row["gaps"])
+        lines.extend(f"  - Context · {n['evidence_id']} line {n['line']} · {n['quote']}"
+                     for n in row.get("context", []))
     lines.extend(["## Alternatives", *["- " + a for a in (review["alternatives"] or ["None supplied"])],
                   "## Strongest objection", review["objection"], "## Sources"])
     used = {r["evidence_id"] for row in review["checks"] for r in row["citations"]}

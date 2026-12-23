@@ -76,6 +76,9 @@ export function ReviewTrace({ review, onInspect }: { review: ReviewState; onInsp
         </div>
         <h4 className="break-words font-medium">{row.label}</h4>
         {onInspect && <button className="text-sm text-indigo-300 underline" onClick={() => onInspect(row.target_id)}>Inspect in graph</button>}
+        {row.context?.map((note, i) => <blockquote key={i} className="break-words border-l-2 border-amber-400 pl-3 text-sm">
+          {note.quote}<footer className="mt-1 text-xs text-slate-400">{note.evidence_id} · line {note.line}</footer>
+        </blockquote>)}
         {row.gaps.map((gap, i) => <p key={i} className="text-sm text-amber-200">{gap}</p>)}
         {row.citations.map((ref, i) => <details key={i} className="rounded-lg bg-slate-900 px-3 py-2 text-sm">
           <summary className="cursor-pointer break-words">

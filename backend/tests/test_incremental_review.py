@@ -25,7 +25,8 @@ async def upload(http, path, value, replace=None):
         options.update(replace_id=replace, version=(await http.get(path)).json()["version"])
     latency = "latency" in value
     meta = dict(origin="measurement", revision="v2" if replace else "v1",
-                workload="300 RPS", units="ms", percentile="p95") if latency else {}
+                environment="test", methodology="fixed replay", observed_at="2025-12-01",
+                time_window="10 min", workload="300 RPS", units="ms", percentile="p95") if latency else {}
     args = dict(files={"file": ("bench.txt", value)}, data={"metadata": json.dumps(meta)})
     preview = await http.post(path + "/upload", params={**options, "preview": True}, **args)
     assert preview.status_code == 200, preview.text

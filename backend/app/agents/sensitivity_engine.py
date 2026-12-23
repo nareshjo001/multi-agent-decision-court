@@ -10,9 +10,9 @@ from decimal import Decimal
 import re
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from app.decision_graph.checks import LIMIT, quantity
+from app.decision_graph.checks import LIMIT, quantity, normalize_limit
 from app.evidence.doc_ingestion import check_text
-from app.intake import as_draft, check_fields
+from app.intake import as_draft, check_fields, informational
 
 from app.schemas.entities import DecisionCase, Assumption, Evidence, AgentFinding, generate_id
 from app.schemas.court import Verdict
@@ -40,7 +40,7 @@ WORKLOAD = re.compile(r"(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>RPS|requests/sec)",
 
 def scenario_targets(case):
     for req in case.requirements + case.constraints:
-        limit = LIMIT.fullmatch(req.description)
+        limit = LIMIT.fullmatch(normalize_limit(req.description))
         if limit and quantity(limit):
             yield dict(kind="requirement", target_id=req.req_id, label=req.description,
                        original=limit["number"], units=limit["unit"] or ("USD" if limit["currency"] else "unit not specified"))
@@ -81,6 +81,7 @@ def apply_change(baseline, change):
         if any(a.statement == value for a in case.assumptions):
             raise ValueError("Choose a distinct assumption.")
         item.statement = value
+        item.criticality = 0.0 if informational(value) else 1.0
     else:
         if (not re.fullmatch(r"\d{1,12}(?:\.\d{1,6})?", value)
                 or Decimal(value) == Decimal(change.original)):
@@ -92,9 +93,10 @@ def apply_change(baseline, change):
         else:
             req = next(r for r in case.requirements + case.constraints if r.req_id == key)
             text = req.description
-            start, end = LIMIT.fullmatch(text).span("number")
+            # Locate the final numeric threshold in the original wording, preserving scope and units.
+            start, end = list(re.finditer(r"\d+(?:\.\d+)?", text))[-1].span()
             req.description = text[:start] + value + text[end:]
-            if not quantity(LIMIT.fullmatch(req.description)):
+            if not quantity(LIMIT.fullmatch(normalize_limit(req.description))):
                 raise ValueError("Value outside the supported range.")
             goal = (case.target_metric or "").strip()
             if goal and text.casefold() in {goal.casefold(), (goal + " " + (case.units or "")).casefold()}:

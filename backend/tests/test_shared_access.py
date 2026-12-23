@@ -77,14 +77,14 @@ async def draft(http, title="Review A"):
     return "/api/cases/" + result.json()["case_id"]
 
 
-async def trial(http, title="Review A"):
+async def trial(http, title="Review A", mode="verified"):
     path = await draft(http, title)
     for content in (b"Cost = 4", b"WITHHELD_VALUE"):
         res = await http.post(path + "/upload", files={"file": ("measure.txt", content)})
         assert res.status_code == 200, res.text
     case = (await http.get(path)).json()
     ids = [case["data"]["evidence"][0]["evidence_id"]]
-    confirmation = dict(version=case["version"], included_evidence_ids=ids, claim_sources=[ids],
+    confirmation = dict(review_mode=mode, version=case["version"], included_evidence_ids=ids, claim_sources=[ids],
                         provider_scope=(await http.get("/api/health")).json()["provider_scope"])
     assert (await http.post(path + "/confirm", json=confirmation)).status_code == 200
     result = await http.post(path + "/court/start")
@@ -160,6 +160,19 @@ async def test_reviewer_grant_and_explicit_export(people):
     run = path + "/runs/" + body["run_id"]
     assert (await reviewer.post(path + "/review", json=body)).status_code == 404
     await owner.post(run + "/reviewer", json={"reviewer_id": "reviewer"})
+    assert (await reviewer.post(path + "/review", json=body)).status_code == 403
+    preview = (await owner.get(run + "/review-preview")).json()
+    assert preview and "WITHHELD_VALUE" not in str(preview)
+    assert (await reviewer.get(run + "/review-preview")).status_code == 403
+    for share in (True, False, True):
+        assert (await owner.post(run + "/reviewer", json={"reviewer_id": "reviewer",
+                                                         "share_evidence": share})).status_code == 200
+        row = (await reviewer.get(INBOX)).json()[0]
+        if share:
+            assert row["evidence"] == preview
+        else:
+            assert "evidence" not in row
+            assert (await reviewer.post(path + "/review", json=body)).status_code == 403
     decision = (await reviewer.post(path + "/review", json=body)).json()
     assert decision["reviewer_id"] == "reviewer" and not decision["simulated"]
     assert (await reviewer.get(INBOX)).json() == []
@@ -167,6 +180,17 @@ async def test_reviewer_grant_and_explicit_export(people):
     assert "Reviewer reviewer" in adr.text and "PRIVATE notes" in adr.text and "WITHHELD_VALUE" not in adr.text
     audit = (await owner.get("/api/audit/" + path.split("/")[-1])).text
     assert "PRIVATE notes" not in audit and "measure.txt" not in audit and "spoofed" not in audit
+
+
+async def test_summary_acknowledgement_has_no_approval(people):
+    owner, reviewer = people["owner"], people["reviewer"]
+    path, run = await trial(owner)
+    assert (await owner.post(run + "/reviewer", json={"reviewer_id": "reviewer"})).is_success
+    body = dict(action="ACKNOWLEDGE", notes="Request additional measurements", run_id=run.split("/")[-1])
+    response = await reviewer.post(path + "/review", json=body)
+    assert response.is_success and "No technical approval" in response.json()["meaning"]
+    portfolio = (await owner.get("/api/cases", params={"summary": True})).json()
+    assert portfolio["items"][0]["meaning"] == response.json()["meaning"]
 
 
 async def test_authentication_expiry_changes_and_redaction(people, monkeypatch, caplog):
@@ -280,7 +304,7 @@ async def test_no_cross_scope_prompts_or_fallback(people, monkeypatch):
     monkeypatch.setattr(provider_scope.MockLLMProvider, "generate_text", capture)
     assert (await owner.post(foreign + "/court/start")).status_code == 404
     assert not messages
-    path, run = await trial(owner, "PERMITTED_QUESTION")
+    path, run = await trial(owner, "PERMITTED_QUESTION", mode="full")
     assert "PERMITTED_QUESTION" in str(messages)
     assert "OTHER_ORG_CANARY" not in str(messages) and "WITHHELD_VALUE" not in str(messages)
     count = len(messages)

@@ -46,6 +46,9 @@ class Confirmation(BaseModel):
     version: int
     provider_scope: dict[str, str]
     allow_live: bool = False
+    comparison_priority: Literal["", "latency", "cost", "operational steps"] = ""
+    complexity_reason: str = Field("", max_length=240)
+    review_mode: Literal["verified", "targeted", "full"] = "verified"
     included_evidence_ids: list[str]
     edits: Draft = Field(default_factory=Draft)
     claim_sources: list[list[str]] | None = None
@@ -62,6 +65,7 @@ class SourceInfo(BaseModel):
     units: str | None = None
     percentile: str | None = None
     observed_at: str | None = None
+    valid_until: str | None = None
     methodology: str | None = None
 
 
@@ -152,6 +156,11 @@ def preserve_ids(previous, current, label, identifier):
             remaining.remove(match)
 
 
+def informational(text):
+    # Require a recorded reason for treating the item as nonblocking.
+    return bool(re.fullmatch(r"Informational: .+ because .+", text.strip(), re.I))
+
+
 def apply_fields(case, draft):
     check_fields(draft)
     if not draft.problem or not draft.proposed_decision:
@@ -166,13 +175,15 @@ def apply_fields(case, draft):
                          for s in items]
     case.constraints = [Requirement(description=s, is_constraint=True, is_critical=True)
                         for s in draft.constraints]
-    case.assumptions = [Assumption(statement=s) for s in draft.assumptions]
+    # Unclassified dependencies are unresolved until the reviewer explicitly records their impact.
+    case.assumptions = [Assumption(statement=s, criticality=0.0 if informational(s) else 1.0)
+                        for s in dict.fromkeys(draft.assumptions)]
     case.alternatives = [Alternative(title=s, description=s) for s in draft.alternatives]
     preserve_ids(previous[0], case.requirements, "description", "req_id")
     preserve_ids(previous[1], case.constraints, "description", "req_id")
     preserve_ids(previous[2], case.assumptions, "statement", "assumption_id")
     preserve_ids(previous[3], case.alternatives, "title", "alt_id")
-    case.known_gaps = draft.known_gaps
+    case.known_gaps = list(dict.fromkeys(draft.known_gaps))
 
 
 def build_case(req: Submission):
@@ -265,6 +276,9 @@ def confirm(case, req):
     case.claims = updated
     case.included_evidence_ids = sorted(selected)
     case.provider_scope = req.provider_scope
+    case.comparison_priority = req.comparison_priority
+    case.complexity_reason = req.complexity_reason.strip()
+    case.review_mode = req.review_mode
     case.confirmed = True
     case.intake_version = 2
     case.inferred_fields = []

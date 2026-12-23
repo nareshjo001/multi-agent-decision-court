@@ -57,7 +57,7 @@ export function Dashboard() {
             className="flex flex-wrap items-center gap-4 border-t border-slate-800 px-5 py-4 hover:bg-slate-900 focus-visible:-outline-offset-2">
             <div className="min-w-0 flex-1 basis-56"><h3 className="truncate font-medium">{item.title}</h3>
               <p className="mt-1 truncate text-sm text-slate-400">{item.title === item.proposed_decision ? item.problem : item.proposed_decision} · {item.case_id.slice(-7)}</p></div>
-            <div className="text-sm"><span className={group?.color}>{group?.name || item.state} · v{item.version}</span>
+            <div className="text-sm"><span className={group?.color}>{item.meaning || group?.name || item.state} · v{item.version}</span>
               <p className="mt-1 text-xs text-slate-400">{item.state.replace(/_/g, ' ')} · {new Date(item.updated_at + 'Z').toLocaleDateString()}</p></div>
             <ArrowUpRight size={18} className="text-slate-400"/>
           </Link>;
