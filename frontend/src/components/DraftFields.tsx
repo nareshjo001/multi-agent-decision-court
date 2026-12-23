@@ -66,6 +66,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
   const [form, setForm] = useState(() => fromDraft(d));
   const [included, setIncluded] = useState<string[]>(() => d.confirmed &&
     (Object.keys(scope) as (keyof ProviderScope)[]).every(k => d.provider_scope?.[k] === scope[k]) ? d.included_evidence_ids :
+    scope.mode === 'DEMO' && d.included_evidence_ids?.length ? d.included_evidence_ids :
     scope.mode === 'DEMO' ? d.evidence.filter(e => e.metadata?.origin === 'narrative').map(e => e.evidence_id) : []);
   const [links, setLinks] = useState<string[][]>(() => d.claims.map(c => c.source_evidence_ids ?? []));
   function updateForm(next: FormState) {
@@ -87,6 +88,13 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       setForm(fromDraft(d));
       setLinks(d.claims.map(c => c.source_evidence_ids ?? []));
       setIncluded(d.included_evidence_ids);
+    } else {
+      const available = new Set(d.evidence.map(e => e.evidence_id));
+      setIncluded(ids => ids.filter(id => available.has(id)));
+      setLinks(prior => prior.map(ids => ids.map(id => {
+        if (available.has(id)) return id;
+        return d.evidence.find(e => e.metadata?.replaces === id)?.evidence_id || '';
+      }).filter(Boolean)));
     }
     // New excerpts added while editing stay excluded until explicitly selected.
   }, [item.version, d]);

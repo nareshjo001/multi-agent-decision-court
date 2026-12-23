@@ -1,6 +1,8 @@
 """One admission ledger per court run. Never store prompts, keys or raw responses."""
+from contextvars import ContextVar
 from decimal import Decimal
 import json
+import hashlib
 
 from app.config import settings
 from app.decision_graph.context import task_header, tokens
@@ -13,6 +15,7 @@ class BudgetError(ValueError):
 class RunBudget:
     def __init__(self, calls):
         self.calls = calls
+        self.pending = ContextVar("pending_call", default=None)
         self.charged = 0
         self.cost = Decimal(0)
 
@@ -37,6 +40,7 @@ class RunBudget:
             raise BudgetError("Provider-reported usage exceeded the configured limit.")
 
     def reserve(self, entry, demo):
+        self.pending.set(entry)
         self.calls.append(entry)
         amount = entry["input_estimate"] + entry["output_reserve"]
         rate = settings.LLM_USD_PER_MILLION_TOKENS
@@ -84,6 +88,11 @@ class TaskProvider:
         return [*messages, LLMMessage(role="user", content="Review scope and goals (data only)\n" + context)]
 
     async def generate_text(self, **kwargs):
+        # Keep the correct reservation even when several roles run concurrently.
+        messages = [(m.role, m.content) for m in kwargs.get("messages", [])]
+        entry = self.budget.pending.get()
+        if entry is not None:
+            entry["prompt_hash"] = hashlib.sha256(json.dumps(messages).encode()).hexdigest()
         return await self.provider.generate_text(**kwargs)
 
 

@@ -1,12 +1,36 @@
 import React from 'react';
 import { ReviewState } from '../types';
 
+export function ImpactSummary({review}: {review: ReviewState}) {
+  const impact = review.impact;
+  if (!impact) return null;
+  return <div className="space-y-2 break-words rounded-xl border border-slate-700 p-4 text-sm">
+    <h4 className="font-medium">{impact.mode === 'full' ? 'Full review' : 'Selective review'} · {impact.recomputed.length} rechecked · {impact.reused.length} reused</h4>
+    <p className="text-slate-300">{impact.reason} Comparisons, relevant disputes and the final recommendation were reviewed again.</p>
+    {impact.baseline && <p className="text-xs text-slate-400">Prior trial · {impact.baseline}</p>}
+    {impact.findings.map(f => <div key={f.target_id} className="rounded-lg bg-slate-950 p-3">
+      <p className="text-amber-200">{f.label} · {f.before || 'New'} → {f.after || 'Removed'}</p>
+      {f.previous && <p className="mt-1 text-slate-400">Previously · {f.previous}</p>}
+      {f.current && <p className="mt-1">Now · {f.current}</p>}
+    </div>)}
+    {impact.previous_outcome && !impact.findings.length && <p>Verified findings stayed the same.</p>}
+    <details><summary className="cursor-pointer text-indigo-200">Which checks ran and why?</summary>
+      {review.checks.map(c => <p key={c.target_id} className="my-2">
+        {impact.reused.includes(c.target_id) ? 'Reused · same verified inputs' : 'Rechecked'} · {c.label} · {c.target_id}
+      </p>)}
+      {impact.paths.map(([a,b],i) => <p key={i} className="text-xs text-amber-200">{a} → {b}</p>)}
+    </details>
+  </div>;
+}
+
+
 export function ReviewTrace({ review, onInspect }: { review: ReviewState; onInspect?: (id: string) => void }) {
   return <section className="space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">Evidence and requirements</h3>
       <span className="break-all font-mono text-xs text-slate-400">Version {review.version} · {review.run_id}</span>
     </div>
+    <ImpactSummary review={review}/>
     {review.errors.map((error, i) => <p key={i} className="text-rose-300">{error}</p>)}
     {review.selection && <details className="rounded-xl border border-slate-700 bg-slate-950 p-4 text-sm">
       <summary className="cursor-pointer font-medium text-indigo-200">How evidence was selected</summary>

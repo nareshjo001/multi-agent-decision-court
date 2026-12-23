@@ -18,6 +18,8 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
     (n.label + ' ' + n.id).toLowerCase().includes(search.toLowerCase()));
   const node = nodes.get(selected) || graph.nodes.find(n => n.node_type === 'CLAIM') || graph.nodes[0];
   if (!node) return <p>No graph nodes saved for this trial.</p>;
+  const impact = review?.impact;
+  const affected = new Set(impact?.baseline ? impact.affected : []);
   const edges = graph.edges.filter(e => [e.source,e.target].includes(node.id));
   const row = review?.checks.find(c => c.target_id === node.id);
   const selection = review?.selection?.[node.id];
@@ -36,6 +38,7 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
       <span className={'flex items-center gap-2 text-xs ' + color}>
         <ArrowDown size={14} className={incoming ? 'rotate-180' : ''} aria-label={incoming ? 'Incoming' : 'Outgoing'}/>
         <span>{relation}</span></span>
+      {affected.has(key) && <span className="text-xs text-amber-200">Affected</span>}
       <span className="min-w-0 flex-1 basis-44 break-words text-sm">{other?.label || key}</span>
     </button>;
   };
@@ -44,6 +47,15 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
       <h2 className="flex items-center gap-2 font-semibold"><Network size={18}/>Decision graph · {graph.nodes.length} nodes · {graph.edges.length} links</h2>
       {review?.label && <button className={link} onClick={onVerdict}>Back to recommendation</button>}
     </div>
+    {impact?.baseline && <div className="space-y-2 rounded-lg bg-slate-900 p-3 text-sm">
+      <h3>Affected paths · {impact.recomputed.length} rechecked · {impact.reused.length} reused</h3>
+      {impact.recomputed.map(key => <button key={key} className="block break-words text-left text-amber-200 underline"
+        onClick={() => select(key)}>
+        {impact.paths.filter(p => p[1] === key).map(p => p[0] + ' → ')}
+        {nodes.get(key)?.label || key} → comparison and disputes → recommendation
+      </button>)}
+      {!impact.recomputed.length && <p>All previously verified inputs still match.</p>}
+    </div>}
     <div className="flex flex-wrap gap-2">{types.map(t => <button key={t} aria-pressed={t === type}
       className="rounded-lg bg-slate-800 px-3 py-2 text-xs aria-pressed:bg-indigo-600" onClick={() => filter(t)}>{t}</button>)}</div>
     <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
@@ -56,6 +68,8 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
               className="w-full rounded-lg border border-slate-800 bg-slate-900 p-3 text-left hover:border-indigo-400 aria-pressed:border-indigo-400 aria-pressed:bg-indigo-950">
               <span className="block truncate font-mono text-xs text-indigo-300">{n.node_type} · {n.id}</span>
               <span className="mt-1 line-clamp-2 break-words text-sm">{n.label}</span>
+              {affected.has(n.id) && <span className="mr-2 text-xs text-amber-200">Affected</span>}
+              {impact?.reused.includes(n.id) && <span className="mr-2 text-xs text-emerald-200">Reused</span>}
               {n.properties.status && <span className="text-xs text-slate-400">{n.properties.status}</span>}
             </button>
           </li>)}

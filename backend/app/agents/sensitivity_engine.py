@@ -6,11 +6,101 @@ decision tipping points and vulnerabilities.
 """
 
 from typing import Any, Dict, List, Optional, Tuple
-from pydantic import BaseModel, Field
+from decimal import Decimal
+import re
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+
+from app.decision_graph.checks import LIMIT, quantity
+from app.evidence.doc_ingestion import check_text
+from app.intake import as_draft, check_fields
 
 from app.schemas.entities import DecisionCase, Assumption, Evidence, AgentFinding, generate_id
 from app.schemas.court import Verdict
 from app.services.llm_provider import BaseLLMProvider, LLMMessage, execute_structured_prompt
+
+
+class WhatIfRequest(BaseModel):
+    """Free text is a request for clarification, never an executable edit."""
+    model_config = ConfigDict(extra="forbid", str_max_length=4000, str_strip_whitespace=True)
+    condition: str | None = None
+    variable_changed: str | None = None
+    run_id: str | None = None
+    version: int | None = None
+    kind: str | None = None
+    target_id: str | None = None
+    original: str | None = None
+    proposed: str | None = None
+    units: str | None = None
+    confirmed: StrictBool = False
+    allow_live: StrictBool = False
+
+
+WORKLOAD = re.compile(r"(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>RPS|requests/sec)", re.I)
+
+
+def scenario_targets(case):
+    for req in case.requirements + case.constraints:
+        limit = LIMIT.fullmatch(req.description)
+        if limit and quantity(limit):
+            yield dict(kind="requirement", target_id=req.req_id, label=req.description,
+                       original=limit["number"], units=limit["unit"] or ("USD" if limit["currency"] else "unit not specified"))
+    load = WORKLOAD.fullmatch(case.workload or "")
+    if load:
+        yield dict(kind="workload", target_id="workload", label=case.workload,
+                   original=load["number"], units=load["unit"])
+    for item in case.assumptions:
+        yield dict(kind="assumption", target_id=item.assumption_id, label=item.statement,
+                   original=item.statement, units="statement")
+    for item in case.evidence:
+        if item.evidence_id in case.included_evidence_ids:
+            yield dict(kind="evidence", target_id=item.evidence_id, label=item.source_reference or item.evidence_id,
+                       original="available", units="availability")
+
+
+def apply_change(baseline, change):
+    """Apply one confirmed substitution, preserving measured conditions on the sources."""
+    case = baseline.model_copy(deep=True)
+    key = change.target_id
+    target = next((t for t in scenario_targets(case) if t["target_id"] == key and t["kind"] == change.kind), None)
+    if not target or change.original != target["original"] or change.units != target["units"]:
+        raise ValueError("Select an existing target and keep its original value and units.")
+    value = change.proposed
+    if not value or value == change.original or "\n" in value or "\r" in value:
+        raise ValueError("Supply a different value on one line.")
+    if change.kind == "evidence":
+        if value != "unavailable":
+            raise ValueError("Only approved evidence can be withdrawn.")
+        case.evidence = [item for item in case.evidence if item.evidence_id != key]
+        case.included_evidence_ids.remove(key)
+        for claim in case.claims:
+            claim.source_evidence_ids = [eid for eid in claim.source_evidence_ids if eid != key]
+        case.raw_text = None
+    elif change.kind == "assumption":
+        check_text(value)
+        item = next(a for a in case.assumptions if a.assumption_id == key)
+        if any(a.statement == value for a in case.assumptions):
+            raise ValueError("Choose a distinct assumption.")
+        item.statement = value
+    else:
+        if (not re.fullmatch(r"\d{1,12}(?:\.\d{1,6})?", value)
+                or Decimal(value) == Decimal(change.original)):
+            raise ValueError("Enter a different number in the displayed units.")
+        if change.kind == "workload":
+            if Decimal(value) <= 0:
+                raise ValueError("Workload must be positive.")
+            case.workload = WORKLOAD.sub(lambda m: value + m[0][len(m["number"]):], case.workload)
+        else:
+            req = next(r for r in case.requirements + case.constraints if r.req_id == key)
+            text = req.description
+            start, end = LIMIT.fullmatch(text).span("number")
+            req.description = text[:start] + value + text[end:]
+            if not quantity(LIMIT.fullmatch(req.description)):
+                raise ValueError("Value outside the supported range.")
+            goal = (case.target_metric or "").strip()
+            if goal and text.casefold() in {goal.casefold(), (goal + " " + (case.units or "")).casefold()}:
+                case.target_metric = req.description
+    check_fields(as_draft(case))
+    return case
 
 
 class WhatIfScenarioResult(BaseModel):

@@ -190,7 +190,18 @@ interface SelectedPassage {
   batch?: number;
 }
 
+type ScenarioTarget = {kind: string; target_id: string; original: string; units: string};
+export type ScenarioChange = ScenarioTarget & {proposed: string; run_id: string; version: number};
+export type ScenarioList = {targets: (ScenarioTarget & {label: string})[];
+  scenarios: {scenario_id: string; change: ScenarioChange}[]};
+export type Scenario = {scenario_id: string; change: ScenarioChange; input: DecisionCaseData;
+  baseline: string; baseline_reason: string; original_label: string;
+  result: {graph_data: GraphData; verdict: VerdictData; report: {markdown_content: string}}};
+
 export interface ReviewState {
+  impact?: {baseline?: string; previous_outcome?: string; mode: string; reason: string;
+    reused: string[]; recomputed: string[]; affected: string[]; paths: string[][];
+    findings: {target_id: string; label: string; before?: string; after?: string; previous?: string; current?: string}[]};
   tasks?: Record<string, {status: string; reason: string; effect: string; targets: string[]; required: boolean}>;
   disputes?: {target_id: string; label: string; uncertainty?: string; concession: string; stop: string}[];
   options?: {option: string; title: string; cost: string[]; unmet: string[]; test: string; failure: string}[];

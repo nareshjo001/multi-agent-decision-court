@@ -24,10 +24,11 @@ export function Excerpt({ item, focus }: {item: EvidenceItem; focus?: {line?: nu
 
 type Preview = {version: number; snapshot: string; excerpts: EvidenceItem[]};
 
-export function EvidenceExplorer({caseId, evidence, onEvidenceUploaded, readOnly, focus, onBack}: {
+export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded, readOnly, focus, onBack}: {
   readOnly?: boolean; focus?: {id: string; line?: number}; onBack: () => void;
-  caseId: string; evidence: EvidenceItem[]; onEvidenceUploaded: () => void;
+  caseId: string; version: number; evidence: EvidenceItem[]; onEvidenceUploaded: () => void;
 }) {
+  const [replacement, setReplacement] = useState('');
   const [origin, setOrigin] = useState('file');
   const [file, setFile] = useState<File>();
   const [text, setText] = useState('');
@@ -48,9 +49,10 @@ export function EvidenceExplorer({caseId, evidence, onEvidenceUploaded, readOnly
     try {
       const metadata = origin === 'measurement' ? {...info, path: undefined, origin} :
         {origin, revision: info.revision, path: origin === 'file' ? info.path || input.name : undefined};
-      const result = await apiClient.uploadDocument(caseId, input, metadata, preview);
+      const result = await apiClient.uploadDocument(caseId, input, metadata, preview, replacement || undefined, version);
       if (preview) {
         setPreview(undefined);
+        setReplacement('');
         setMessage('Added to the draft. Review the selection before starting.');
         onEvidenceUploaded();
       } else setPreview(result);
@@ -72,6 +74,14 @@ export function EvidenceExplorer({caseId, evidence, onEvidenceUploaded, readOnly
       <h2 className="text-xl font-bold">Add a selected source</h2>
       <p className="text-sm text-slate-400">Use source code, manifests, README, configuration excerpts, PDF, DOCX, TXT or JSON. Remove credentials first. Up to 2 MiB per file and 8 MiB per case.</p>
       <fieldset disabled={busy || !!preview} className="space-y-4">
+        {evidence.length > 0 && <label className="block text-sm">Update the evidence
+          <select className={inputStyle} value={replacement} onChange={e => setReplacement(e.target.value)}>
+            <option value="">Add a separate source</option>
+            {evidence.map(e => <option key={e.evidence_id} value={e.evidence_id}>Replace {e.evidence_id} · {e.source_reference}</option>)}
+          </select>
+          {replacement ? 'Provide one corrected excerpt and its conditions below. Confirm the new version and its claim links before review.' :
+            'To withdraw an excerpt, deselect it in the draft and confirm a new version.'}
+        </label>}
         <label className="block text-sm">Source type<select className={inputStyle} value={origin}
           onChange={e => {setOrigin(e.target.value); setFile(undefined); setInfo({}); setText(''); setMessage('');}}>
           <option value="file">Selected file</option><option value="paste">Pasted excerpt</option><option value="measurement">Measurement</option>

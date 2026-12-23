@@ -4,8 +4,13 @@ Implements Module 34 (Incremental Re-evaluation) and Module 35 (Versioning).
 Identifies downstream impacted nodes when evidence/assumptions change to avoid redundant agent executions.
 """
 
+import hashlib
+import json
+from collections import defaultdict
 from typing import Any, Dict, List, Set
-import networkx as nx
+
+from app.config import settings
+from app.decision_graph.checks import Check, LIMIT
 
 from app.schemas.enums import NodeType
 from app.decision_graph.graph_engine import DecisionGraph
@@ -30,20 +35,165 @@ class InvalidationPlan:
         }
 
 
+def downstream(changed, *graphs):
+    """Walk the union so removing an edge cannot hide a dependency."""
+    seen = set(changed)
+    pending = list(seen)
+    while pending:
+        key = pending.pop()
+        for graph in graphs:
+            for target in graph.get(key, ()):
+                if target not in seen:
+                    pending.append(target)
+                    seen.add(target)
+    return seen
+
+
 def find_downstream_affected_nodes(graph: DecisionGraph, changed_node_ids: List[str]) -> Set[str]:
-    """
-    Finds all nodes downstream from the changed nodes in the directed decision graph.
-    """
-    g = graph._graph
-    affected = set(changed_node_ids)
-    
-    for start_node in changed_node_ids:
-        if g.has_node(start_node):
-            # Outgoing reachability in directed graph
-            descendants = nx.descendants(g, start_node)
-            affected.update(descendants)
-            
-    return affected
+    edges = defaultdict(list)
+    for edge in graph.get_edges():
+        src, dst = edge.source, edge.target
+        if edge.relation.value in {"DEPENDS_ON", "REQUIRES", "DERIVED_FROM", "CAUSED_BY"}:
+            src, dst = dst, src
+        edges[src].append(dst)
+    return downstream(changed_node_ids, edges)
+
+
+# Bump these when the deterministic rules or prompt templates change.
+POLICY_VERSION = "measurement-and-tradeoffs-1"
+PROMPT_VERSION = "technical-review-1"
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def dependencies(review, provider):
+    from app.agents.judge import JUDGE_SYSTEM_PROMPT
+
+    case = review.case
+    rules = dict(policy=POLICY_VERSION, prompt=PROMPT_VERSION, judge=digest(JUDGE_SYSTEM_PROMPT),
+                 provider=case.provider_scope, model=provider.model_name,
+                 timeout=settings.LLM_TIMEOUT_SECONDS, temperature=settings.TEMPERATURE,
+                 retries=settings.LLM_MAX_RETRIES, token_limit=settings.LLM_RUN_TOKEN_LIMIT,
+                 cost_limit=settings.LLM_RUN_COST_LIMIT_USD,
+                 context=settings.LLM_CONTEXT_TOKENS, output=settings.LLM_OUTPUT_TOKENS,
+                 objective=digest([case.problem, case.proposed_decision, case.current_system]))
+    inputs = {}
+    edges = defaultdict(list)
+    covered = set(review.sources) == set(case.included_evidence_ids)
+    for key, source in review.sources.items():
+        meta = source.metadata
+        covered &= all(meta.get(k) for k in ("source_id", "snapshot", "path", "line_start", "line_end"))
+        if covered:
+            covered = meta["line_end"] - meta["line_start"] + 1 >= len(source.content.splitlines())
+        inputs[key] = dict(snapshot=meta.get("snapshot"), revision=meta.get("revision"),
+                           fingerprint=digest([source.content, meta]))
+    inputs["workload"] = case.workload
+    inputs["options"] = [a.title for a in case.alternatives]
+    targets = {**review.claims, **review.reqs}
+    for item in case.assumptions:
+        inputs[item.assumption_id] = digest(item.model_dump(mode="json"))
+        edges[item.assumption_id].extend(item.dependent_claim_ids or targets.keys())
+    for key, target in targets.items():
+        selection = review.selection[key]
+        if selection["gaps"] or any(e["reason"] == "context budget" for e in selection["excluded"]):
+            covered = False
+        # Scores can drift with corpus size. The ordered passages, ranges and links
+        # consumed by the checker matter. Full scores remain in the selection log.
+        passages = [{k: v for k, v in ref.items() if k != "relevance"} for ref in selection["included"]]
+        inputs[key] = dict(target=digest(target.model_dump(mode="json")), context=digest(passages),
+                           hard=key in selection["hard_ids"])
+        for eid in selection["evidence_ids"]:
+            edges[eid].append(key)
+        edges["options"].append(key)
+        text = target.statement if key in review.claims else target.description
+        match = LIMIT.fullmatch(text.strip())
+        if not match or any(m in match["metric"].lower() for m in ("latency", "throughput", "restart")):
+            edges["workload"].append(key)
+        edges[key].extend(["comparisons", "disputes"])
+    edges.update(comparisons=["policy"], disputes=["policy"], policy=["export"])
+    return dict(rules=rules, inputs=inputs, edges=dict(edges), covered=covered)
+
+
+def signature(state):
+    return digest([state[key] for key in ("case_id", "run_id", "version", "dependencies", "checks",
+                                         "selection", "tasks", "calls", "outcome", "reason")])
+
+
+def prepare(review, provider, prior=None, force=False):
+    deps = dependencies(review, provider)
+    review.court["dependencies"] = deps
+    reason = "No verified prior trial."
+    changed, affected = set(deps["inputs"]), set()
+    rows = {}
+    prior_edges = {}
+    try:
+        if prior and prior["case_id"] == review.case.case_id and prior["signature"] == signature(prior):
+            old = prior["dependencies"]
+            rows = {row["target_id"]: row for row in prior["checks"]}
+            if (len(rows) != len(prior["checks"]) or set(rows) != {
+                    k for k, v in old["inputs"].items() if isinstance(v, dict) and "target" in v}):
+                raise ValueError()
+            if prior["errors"] or any(prior["tasks"][role]["status"] != "complete" for role in (
+                    "judge", "evidence_investigator", "requirement_validator")):
+                raise ValueError()
+            changed = {k for k in old["inputs"].keys() | deps["inputs"].keys()
+                       if old["inputs"].get(k) != deps["inputs"].get(k)}
+            prior_edges = old["edges"]
+            affected = downstream(changed, prior_edges, deps["edges"])
+            if force:
+                reason = "Full review requested."
+            elif old["rules"] != deps["rules"]:
+                reason = "Policy, prompt, model, context limit or decision scope changed."
+            elif not (old["covered"] and deps["covered"]):
+                reason = "Source coverage could not be verified."
+            else:
+                reason = ""
+                for key in review.packets.keys() - affected:
+                    row = rows[key]
+                    check = Check.model_validate(row)
+                    if (check.run_id != prior["run_id"] or check.version != prior["version"]
+                            or check.case_id != review.case.case_id):
+                        raise ValueError()
+                    # The conflict warning is derived again when the new graph is built.
+                    if row["conflict"]:
+                        check.gaps.pop()
+                    review.cached[key] = check.model_copy(update=dict(run_id=review.run_id,
+                                                                     version=review.case.version))
+    except (KeyError, ValueError, TypeError, AttributeError, IndexError):
+        rows = {}
+        prior_edges = {}
+        review.cached.clear()
+        reason = "Prior dependencies or assessments could not be verified."
+    if reason:
+        affected = downstream(set(review.packets), deps["edges"]) | affected
+    review.prior_rows = rows
+    review.court["impact"] = dict(
+        baseline=prior.get("run_id") if isinstance(prior, dict) else None,
+        previous_outcome=prior.get("outcome") if rows else None,
+        previous_reason=prior.get("reason") if rows else None,
+        mode="full" if reason else "selective", changed=sorted(changed), affected=sorted(affected),
+        reason=reason or "Rechecked changed inputs and their dependents after searching all approved sources.",
+        reused=sorted(review.cached), recomputed=sorted(review.packets.keys() - review.cached.keys()),
+        paths=[[src, key] for src in sorted(changed)
+               for key in sorted(set(deps["edges"].get(src, [])) |
+                                 set(prior_edges.get(src, [])))],
+    )
+
+
+def finish(review, result):
+    impact = review.court["impact"]
+    before = review.prior_rows
+    after = {row["target_id"]: row for row in review.rows}
+    changes = []
+    for key in sorted(before.keys() | after.keys()):
+        a, b = before.get(key, {}), after.get(key, {})
+        if any(a.get(k) != b.get(k) for k in ("label", "status", "reason", "citations")):
+            changes.append(dict(target_id=key, label=(b or a)["label"], before=a.get("status"),
+                                after=b.get("status"), previous=a.get("reason"), current=b.get("reason")))
+    impact["findings"] = changes if impact["previous_outcome"] else []
+    review.court["signature"] = signature(result)
 
 
 def compute_invalidation_plan(graph: DecisionGraph, changed_node_ids: List[str]) -> InvalidationPlan:

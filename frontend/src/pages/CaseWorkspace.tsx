@@ -40,6 +40,7 @@ function Workspace({id}: {id: string}) {
   const [events, setEvents] = useState<CourtEvent[]>([]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [full, setFull] = useState(false);
   const [starting, setStarting] = useState(false);
   const [connection, setConnection] = useState('');
   const generation = useRef(0);
@@ -137,7 +138,8 @@ function Workspace({id}: {id: string}) {
       } catch { /* The final refresh also covers a transient connection failure. */ }
     }, 250);
     try {
-      await apiClient.startCourt(id);
+      await apiClient.startCourt(id, full);
+      setFull(false);
       setTab('verdict');
     } catch {
       setNotice('The trial could not finish normally. Check its saved status before retrying.');
@@ -257,6 +259,9 @@ function Workspace({id}: {id: string}) {
           onClick={() => inspect(c.claim_id)}>{c.statement}</button>)}
         <button className="text-indigo-200 underline" onClick={() => navigate('evidence')}>Approved excerpts · {data.evidence.length}</button>
       </section> : <p>Saved inputs are unavailable for this attempt.</p>)}
+      {tab === 'court' && !showDraft && editable && history.latest_completed_run_id &&
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={full}
+          onChange={e => setFull(e.target.checked)}/>Recheck every target on the next trial</label>}
       {tab === 'court' && !showDraft && <LiveCourtRoom state={running ? 'ANALYZING' : current.state} caseId={id}
         events={events} review={review} connection={runningId ? connection : ''} archived={archived}
         onStartCourt={start} isRunning={running}/>}
@@ -270,12 +275,15 @@ function Workspace({id}: {id: string}) {
         {review && <ReviewTrace review={review} onInspect={inspect}/>}
       </> : <p>No graph saved for this attempt.</p>)}
       {tab === 'evidence' && legacy && <p>No versioned sources saved for this legacy result.</p>}
-      {tab === 'evidence' && !legacy && <EvidenceExplorer caseId={id} evidence={data.evidence || []}
+      {tab === 'evidence' && !legacy && <EvidenceExplorer caseId={id} version={current.version} evidence={data.evidence || []}
         readOnly={!editable} focus={source} onBack={() => inspect(target)}
         onEvidenceUploaded={() => {setTarget(''); setSource(undefined); void refresh(); }}/>}
       {tab === 'debate' && <AdversarialDebateView argumentsList={snapshot?.arguments ?? []}
         crossExaminations={snapshot?.cross_examinations ?? []} review={review} onInspect={inspect}/>}
-      {tab === 'whatif' && (archived ? <p>Historical runs are read only.</p> : <WhatIfSandbox caseId={id}/>)}
+      {tab === 'whatif' && (trial?.status === 'COMPLETED' && !running ?
+        <WhatIfSandbox key={trial.run_id} trial={trial} archived={archived}
+          onAdopt={() => {setTarget(''); setSource(undefined); setTab('draft'); void refresh(); }}/> :
+        <p>Complete a review or select a saved trial to explore scenarios.</p>)}
       {tab === 'verdict' && (snapshot?.review && !verdict ? <>
         <h2 className="text-xl text-amber-300">Incomplete review · no sign-off</h2>
         <ReviewTrace review={snapshot.review} onInspect={inspect}/>

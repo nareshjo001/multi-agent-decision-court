@@ -92,6 +92,8 @@ class CourtOrchestrator:
         self.provider = provider or get_llm_provider()
         self.event_callback = event_callback
         self.review = None
+        self.baseline = None
+        self.force_full = False
 
     def _emit_event(self, case_id: str, phase: str, message: str, agent: Optional[str] = None, data: Optional[Dict[str, Any]] = None) -> CourtEvent:
         event = CourtEvent(
@@ -120,6 +122,8 @@ class CourtOrchestrator:
         try:
             if review and case.confirmed:
                 from app.orchestration.routing import ReviewPlan
+                from app.decision_graph.incremental_engine import prepare
+                prepare(review, self.provider, self.baseline, self.force_full)
                 return await ReviewPlan(review, self.provider, budget).execute(self._emit_event)
             if review and review.errors:
                 raise IncompleteCourt(review.errors[0], [], review)

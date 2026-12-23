@@ -106,6 +106,16 @@ class AuditLogDB(Base):
     timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
+class ScenarioDB(Base):
+    """Hypothetical reviews never participate in trial or human-decision history."""
+    __tablename__ = "review_scenarios"
+    scenario_id = Column(String(64), primary_key=True)
+    run_id = Column(String(64), ForeignKey("court_runs.run_id"), index=True, nullable=False)
+    change_json = Column(Text, nullable=False)
+    snapshot_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
 class CourtRunDB(Base):
     """Each attempt freezes its input, including uploads absent from old version rows."""
     __tablename__ = "court_runs"

@@ -287,6 +287,12 @@ def draft_adr(case, verdict):
             lines.append("## Unverified opinions and suggested tests")
             lines.extend(f"- {o['role']} · {o['target']} · {o['text']}" for o in review["opinions"])
             lines.extend("- Suggested only, not tested — " + q for q in review["suggestions"])
+    if impact := review.get("impact"):
+        lines.extend(["## Re-evaluation", impact["reason"],
+                      "Prior trial — " + (impact["baseline"] or "None"),
+                      "Reused verified checks — " + (", ".join(impact["reused"]) or "None"),
+                      "Recomputed — " + (", ".join(impact["recomputed"]) or "None"),
+                      "Comparisons, relevant disputes, policy and record evaluated again."])
     lines.append("## Evidence selection")
     for target, record in review["selection"].items():
         if "included" not in record:

@@ -138,6 +138,20 @@ def extract_labels(text):
     return values, lines, evidence, inferred
 
 
+def preserve_ids(previous, current, label, identifier):
+    """Keep unchanged targets through reordering and single-field corrections."""
+    remaining = list(previous)
+    labels = [getattr(item, label) for item in current]
+    for i, item in enumerate(current):
+        match = next((old for old in remaining if getattr(old, label) == labels[i]), None)
+        if (not match and len(previous) == len(current) and previous[i] in remaining
+                and getattr(previous[i], label) not in labels):
+            match = previous[i]
+        if match:
+            setattr(item, identifier, getattr(match, identifier))
+            remaining.remove(match)
+
+
 def apply_fields(case, draft):
     check_fields(draft)
     if not draft.problem or not draft.proposed_decision:
@@ -146,6 +160,7 @@ def apply_fields(case, draft):
         if not isinstance(value, list):
             setattr(case, name, value)
     case.title = draft.title or draft.proposed_decision[:120]
+    previous = case.requirements, case.constraints, case.assumptions, case.alternatives
     case.requirements = [Requirement(description=s, is_critical=hard)
                          for hard, items in ((True, draft.hard_requirements), (False, draft.requirements))
                          for s in items]
@@ -153,6 +168,10 @@ def apply_fields(case, draft):
                         for s in draft.constraints]
     case.assumptions = [Assumption(statement=s) for s in draft.assumptions]
     case.alternatives = [Alternative(title=s, description=s) for s in draft.alternatives]
+    preserve_ids(previous[0], case.requirements, "description", "req_id")
+    preserve_ids(previous[1], case.constraints, "description", "req_id")
+    preserve_ids(previous[2], case.assumptions, "statement", "assumption_id")
+    preserve_ids(previous[3], case.alternatives, "title", "alt_id")
     case.known_gaps = draft.known_gaps
 
 

@@ -160,12 +160,18 @@ def extract_selection(case, raw, name, info):
 async def upload_document(
     case_id: str, file: UploadFile = File(...), metadata: str = Form("{}"),
     preview: bool = False, version: int | None = None, snapshot: str | None = None,
-    db: AsyncSession = Depends(get_db),
+    replace_id: str | None = None, db: AsyncSession = Depends(get_db),
 ):
     row = await require_case(db, case_id)
     if row.state == "ANALYZING" or (version is not None and row.version != version):
         raise HTTPException(409, "Case changed or a trial is active. Refresh before uploading.")
     case = read(row)
+    if replace_id:
+        if version is None or (not preview and not snapshot):
+            raise HTTPException(422, "Preview the replacement against a specific draft version.")
+        if not any(e.evidence_id == replace_id for e in case.evidence):
+            raise HTTPException(409, "Select an existing excerpt.")
+        case.evidence = [e for e in case.evidence if e.evidence_id != replace_id]
     try:
         info = SourceInfo.model_validate_json(metadata)
         raw = await file.read(FILE_LIMIT + 1)
@@ -176,6 +182,8 @@ async def upload_document(
                           details=json.dumps({"version": case.version, "reason": reason})))
         await db.commit()
         raise HTTPException(422, reason) from exc
+    if replace_id and len(items) != 1:
+        raise HTTPException(422, "Replace one excerpt at a time or upload a separate source.")
     digest = items[0].metadata["snapshot"]
     if preview:
         return {"version": case.version, "snapshot": digest, "excerpts": items,
@@ -183,12 +191,18 @@ async def upload_document(
     if snapshot and snapshot != digest:
         raise HTTPException(409, "The source changed after preview.")
     case.exclusions = []
+    if replace_id:
+        items[0].metadata["replaces"] = replace_id
+        for claim in case.claims:
+            claim.source_evidence_ids = [items[0].evidence_id if eid == replace_id else eid
+                                         for eid in claim.source_evidence_ids]
     case.evidence.extend(items)
     case.intake_version = 2
     case.confirmed = False
     case.provider_scope = {}
     case.included_evidence_ids = []
-    await save(db, case, "DOCUMENT_INGESTED", filename=file.filename, chunks_count=len(items),
+    await save(db, case, "EXCERPT_REPLACED" if replace_id else "DOCUMENT_INGESTED",
+               evidence_id=replace_id, filename=file.filename, chunks_count=len(items),
                source_id=items[0].metadata["source_id"], snapshot=digest)
     return {"message": "Source added to draft. Confirm before trial.", "version": case.version,
             "chunks_extracted": len(items), "evidence_items_added": len(items)}

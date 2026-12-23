@@ -68,6 +68,10 @@ class ContextSelector:
         searches = [("keyword", text)]
         if not keyword_only:
             searches.append(("counter-search", f"{terms} {contrary} failed not violates"))
+            if claim:
+                for assumption in self.case.assumptions:
+                    if not assumption.dependent_claim_ids or key in assumption.dependent_claim_ids:
+                        searches.append(("assumption " + assumption.assumption_id, assumption.statement))
         scores = {}
         for reason, query in searches:
             for chunk, score in self.index.retrieve(query, top_k=len(self.sources)):
@@ -84,6 +88,9 @@ class ContextSelector:
                       output_reserve=settings.LLM_OUTPUT_TOKENS, counter_reserve=reserve,
                       limit=settings.LLM_CONTEXT_TOKENS,
                       rules="BM25 only" if keyword_only else "Typed links + BM25 claim and counter-search, exact lines first")
+        record["conditions"] = {"check": text, "workload": self.case.workload,
+                                "assumptions": [a.assumption_id for a in self.case.assumptions
+                                                if claim and (not a.dependent_claim_ids or key in a.dependent_claim_ids)]}
         if base > capacity:
             record["gaps"].append(f"{key} cannot fit goals and hard constraints. Increase context or clarify scope.")
         if set(hard) - set(context["hard_ids"]):
@@ -96,13 +103,13 @@ class ContextSelector:
             hits = scores.get(eid, {})
             if not keyword_only and not metric and not hits and not link and len(self.sources) == 1:
                 hits = {"sole confirmed excerpt": 0}
-            if not (hits or link):
+            lines = item.content.splitlines()
+            exact = [i for i, line in enumerate(lines) if metric and metric_of(line) == metric]
+            if not (hits or link or (exact and not keyword_only)):
                 record["excluded"].append(dict(evidence_id=eid, reason="no matching terms or target link",
                                                **{k: m.get(k) for k in ("path", "source_id", "page", "line_start",
                                                                        "line_end", "revision", "snapshot")}))
                 continue
-            lines = item.content.splitlines()
-            exact = [i for i, line in enumerate(lines) if metric and metric_of(line) == metric]
             # Exact lines keep their original offsets. Include linked prose for nonnumeric checks.
             ranges = [(i, i + 1) for i in exact] or [(0, len(lines))]
             if exact and len(exact) < len(lines):

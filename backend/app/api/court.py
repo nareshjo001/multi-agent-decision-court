@@ -5,7 +5,7 @@ from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -14,14 +14,13 @@ from app.api.auth import require_case
 from app.config import DEMO_ORIGINS
 from app.models import database, runs
 from app.models.database import get_db
-from app.models.db_models import CourtRunDB, VerdictDB
-from app.schemas.entities import DecisionCase
+from app.models.db_models import CourtRunDB, VerdictDB, ScenarioDB
+from app.schemas.entities import DecisionCase, generate_id
 from app.services import decision_record
 from app.schemas.enums import HumanReviewAction
-from app.schemas.court import Verdict
 from app.orchestration.court_orchestrator import CourtOrchestrator, CourtEvent, IncompleteCourt
-from app.services.provider_scope import for_review
-from app.agents.sensitivity_engine import SensitivityEngine
+from app.services.provider_scope import for_review, require_scope
+from app.agents.sensitivity_engine import WhatIfRequest, apply_change, scenario_targets
 
 router = APIRouter(prefix="/api/cases", tags=["Court"])
 
@@ -38,9 +37,14 @@ class HumanReviewRequest(BaseModel):
     override_reason: Optional[str] = None
 
 
-class WhatIfRequest(BaseModel):
-    condition: str
-    variable_changed: Optional[str] = None
+def baseline_review(run):
+    try:
+        review = json.loads(run.snapshot_json)["verdict"]["review"]
+        if review["run_id"] == run.run_id and review["version"] == run.version:
+            return review
+    except (KeyError, TypeError, ValueError):
+        pass
+    return None
 
 
 async def deliver(ws, payload):
@@ -133,6 +137,7 @@ async def publish_progress(case_id, run_id, queue):
 async def start_court_session(
     case_id: str, db: AsyncSession = Depends(get_db),
     idempotency_key: str | None = Header(None, min_length=1, max_length=128),
+    full: bool = False,
 ):
     run = await runs.claim(db, case_id, idempotency_key)
     run_id = run.run_id
@@ -153,6 +158,11 @@ async def start_court_session(
         decision = DecisionCase.model_validate_json(run.input_json)
         decision, provider = for_review(decision)
         orchestrator = CourtOrchestrator(provider=provider, event_callback=on_event)
+        async with database.async_session() as history:
+            previous = await history.scalar(runs.runs(case_id).where(CourtRunDB.status == "COMPLETED").limit(1))
+            if previous:
+                orchestrator.baseline = baseline_review(previous)
+        orchestrator.force_full = full
         result = await orchestrator.execute_court_session(decision, run_id=run_id)
         queue.put_nowait(None)
         await asyncio.shield(writer)
@@ -276,15 +286,91 @@ async def submit_human_review(case_id: str, req: HumanReviewRequest, db: AsyncSe
     return await decision_record.submit(db, case_id, req)
 
 
+@router.get("/{case_id}/runs/{run_id}/scenarios")
+async def list_scenarios(case_id: str, run_id: str, db: AsyncSession = Depends(get_db)):
+    run = await decision_record.find_run(db, case_id, run_id)
+    case = DecisionCase.model_validate_json(run.input_json)
+    records = await db.scalars(select(ScenarioDB).filter_by(run_id=run_id)
+                               .options(load_only(ScenarioDB.scenario_id, ScenarioDB.change_json))
+                               .order_by(ScenarioDB.created_at.desc()))
+    return {"targets": list(scenario_targets(case)) if case.confirmed and run.status == "COMPLETED" else [],
+            "scenarios": [{"scenario_id": item.scenario_id, "change": json.loads(item.change_json)}
+                          for item in records]}
+
+
+async def saved_scenario(db, run, scenario_id):
+    row = await db.scalar(select(ScenarioDB).filter_by(run_id=run.run_id, scenario_id=scenario_id))
+    if not row:
+        raise HTTPException(404, "Scenario not found for this trial.")
+    return row
+
+
+@router.get("/{case_id}/runs/{run_id}/scenarios/{scenario_id}")
+async def read_scenario(case_id: str, run_id: str, scenario_id: str, db: AsyncSession = Depends(get_db)):
+    run = await decision_record.find_run(db, case_id, run_id)
+    row = await saved_scenario(db, run, scenario_id)
+    return json.loads(row.snapshot_json)
+
+
 @router.post("/{case_id}/what-if")
 async def run_what_if_scenario(case_id: str, req: WhatIfRequest, db: AsyncSession = Depends(get_db)):
     case = await require_case(db, case_id)
     run, data = await runs.current_result(db, case)
-    decision = DecisionCase.model_validate_json(run.input_json if run else case.data_json)
-    verdict = Verdict.model_validate(data["verdict"])
+    if not run:
+        raise HTTPException(409, "Review the current case before running a scenario.")
+    original = DecisionCase.model_validate_json(run.input_json)
+    scope = require_scope(original)
+    if req.condition or req.variable_changed or not req.confirmed:
+        return JSONResponse(status_code=422, content={
+            "run_id": run.run_id,
+            "detail": "Choose one target, specify its new value and confirm the change before running.",
+        })
+    if not original.confirmed or (req.run_id, req.version) != (run.run_id, run.version):
+        raise HTTPException(409, "Select the latest completed review of a confirmed draft.")
+    if scope["mode"] == "LIVE" and not req.allow_live:
+        raise HTTPException(409, "Confirm live processing for this scenario.")
+    try:
+        decision, provider = for_review(apply_change(original, req))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    scenario_id = generate_id("SCENARIO")
+    change = req.model_dump(exclude={"condition", "variable_changed", "confirmed", "allow_live"})
+    label = next(t["label"] for t in scenario_targets(original) if t["target_id"] == req.target_id)
+    snapshot = dict(scenario_id=scenario_id, change=change, original_label=label,
+                    input=decision.model_dump(mode="json"),
+                    baseline=data["verdict"]["verdict"], baseline_reason=data["verdict"]["summary_verdict_rationale"])
     await db.commit()
-    decision, provider = for_review(decision)
-    engine = SensitivityEngine(provider)
-    sensitivity, _ = await engine.run_sensitivity_analysis(decision, verdict)
-    return {"case_id": case_id, "run_id": run.run_id if run else None,
-            "condition_tested": req.condition, "sensitivity_analysis": sensitivity}
+    court = CourtOrchestrator(provider=provider)
+    court.baseline = baseline_review(run)
+    try:
+        result = await court.execute_court_session(decision, run_id=scenario_id)
+    except Exception as exc:
+        raise HTTPException(503, "Scenario review failed. No decision was changed.") from exc
+    result.report.markdown_content = (
+        f"# Hypothetical only · {scenario_id} · baseline {run.run_id}\n\n"
+        f"{req.kind} {req.target_id} — {req.original} → {req.proposed} ({req.units})\n\n"
+        + result.report.markdown_content)
+    snapshot["result"] = result.model_dump(mode="json")
+    db.add(ScenarioDB(scenario_id=scenario_id, run_id=run.run_id, change_json=json.dumps(change),
+                      snapshot_json=json.dumps(snapshot)))
+    db.add(runs.audit(run, "SCENARIO_COMPLETED", scenario_id=scenario_id, target_id=req.target_id))
+    await db.commit()
+    return snapshot
+
+
+@router.post("/{case_id}/runs/{run_id}/scenarios/{scenario_id}/adopt")
+async def adopt_scenario(case_id: str, run_id: str, scenario_id: str, db: AsyncSession = Depends(get_db)):
+    from app.api.cases import save, response
+
+    current = await require_case(db, case_id)
+    run = await db.scalar(runs.runs(case_id).limit(1))
+    if not run or run.run_id != run_id or run.status != "COMPLETED" or current.version != run.version:
+        raise HTTPException(409, "The baseline is no longer current. Review the latest draft.")
+    row = await saved_scenario(db, run, scenario_id)
+    change = WhatIfRequest.model_validate_json(row.change_json)
+    draft = apply_change(DecisionCase.model_validate_json(run.input_json), change)
+    draft.confirmed = False
+    draft.provider_scope = {}
+    draft.exclusions = []
+    await save(db, draft, "SCENARIO_ADOPTED", run_id=run_id, scenario_id=scenario_id)
+    return response(await require_case(db, case_id))

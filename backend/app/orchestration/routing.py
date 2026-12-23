@@ -1,4 +1,4 @@
-"""Plan and execute a single confirmed technical review. No previous run is an input."""
+"""Plan and execute a single confirmed technical review. Only verified local checks may carry over."""
 import asyncio
 from datetime import datetime, timezone
 import re
@@ -116,8 +116,17 @@ class ReviewPlan:
             "requirement_validator": RequirementValidatorAgent(
                 self.client("requirement_validator"), review).validate_requirements,
         }
-        results = await asyncio.gather(*(self.run(role, lambda fn=fn: fn(self.case.model_copy(deep=True)),
-                                                 local=True) for role, fn in jobs.items()))
+        async def verify_role(role, action):
+            task = self.tasks[role]
+            reused = set(task["targets"]) & review.cached.keys()
+            if reused:
+                task["effect"] = "Reused verified checks for " + ", ".join(sorted(reused))
+                if reused == set(task["targets"]):
+                    task["status"] = "complete"
+                    return None
+            return await self.run(role, lambda: action(self.case.model_copy(deep=True)), local=True)
+
+        results = await asyncio.gather(*(verify_role(role, fn) for role, fn in jobs.items()))
         for role, result in zip(jobs, results):
             before = len(review.errors)
             try:
@@ -286,6 +295,8 @@ class ReviewPlan:
             if suggested:
                 self.court["suggestions"] = [s.condition_tested for s in suggested[0].scenarios]
         self.finish()
+        from app.decision_graph.incremental_engine import finish
+        finish(review, verdict.review)
         verdict.review.update(review.state())
         review.record_recommendation(verdict.review)
         report = ReportGenerator.generate_report(case=case, verdict=verdict)

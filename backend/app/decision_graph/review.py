@@ -31,6 +31,7 @@ class GraphReview:
         self.findings = []
         self.calls = []
         self.court = {}
+        self.cached = {}
         self.packets = {}
         if case.confirmed:
             selector = ContextSelector(case, graph, self.sources)
@@ -79,12 +80,13 @@ class GraphReview:
 
         if claims:
             for key, target in self.claims.items():
-                yield target.model_copy(deep=True), material(key)
+                if key not in self.cached:
+                    yield target.model_copy(deep=True), material(key)
         else:
             selected = self.selection[self.proposal]
             ids = set(selected["requirement_ids"]) | set(selected["hard_ids"])
             for key, req in self.reqs.items():
-                if key in ids:
+                if key in ids and key not in self.cached:
                     yield req.model_copy(deep=True), material(key if key in self.packets else self.proposal)
 
     def merge(self, checks, claims):
@@ -103,6 +105,8 @@ class GraphReview:
                 received[check.target_id] = None
             else:
                 received[check.target_id] = check
+        for key in targets.keys() & self.cached.keys():
+            expected[key] = received[key] = self.cached[key]
         for key, target in targets.items():
             check = received.get(key)
             if key in expected:
