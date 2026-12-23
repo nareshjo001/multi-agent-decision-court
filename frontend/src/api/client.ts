@@ -1,9 +1,33 @@
 import axios from 'axios';
-import { CaseResponse, VerdictData, SensitivityData, DraftInput, GraphData } from '../types';
+import { CaseResponse, VerdictData, SensitivityData, DraftInput, GraphData, Portfolio, RunSummary, Trial, AuditEntry } from '../types';
 
-const API_BASE = 'http://localhost:8000/api';
+const env = (import.meta as ImportMeta & {env?: Record<string, string>}).env;
+const origin = (env?.VITE_API_ORIGIN || 'http://localhost:8000').replace(/\/$/, '');
+const API_BASE = origin + '/api';
+const wsOrigin = (env?.VITE_WS_ORIGIN || origin.replace(/^http/, 'ws')).replace(/\/$/, '');
+const trialPath = (id: string, run: string) => API_BASE + '/cases/' + id + '/runs/' + run;
 
 export const apiClient = {
+  async portfolio(offset: number, limit: number): Promise<Portfolio> {
+    return (await axios.get(API_BASE + '/cases', {params: {summary: true, offset, limit}})).data;
+  },
+  async history(id: string): Promise<{version: number; state: string; runs: RunSummary[]; legacy_verdicts: {verdict_id: string; verdict: VerdictData; version: number}[]}> {
+    return (await axios.get(API_BASE + '/cases/' + id + '/runs')).data;
+  },
+  async trial(id: string, run: string): Promise<Trial> {
+    return (await axios.get(trialPath(id, run))).data;
+  },
+  events(id: string, run: string, after: number) {
+    return new WebSocket(wsOrigin + '/api/cases/' + id + '/ws?' + new URLSearchParams({run_id: run, after: String(after)}));
+  },
+  async download(id: string, run: string, version: number) {
+    const response = await axios.get(trialPath(id, run) + '/record', {responseType: 'blob'});
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(response.data);
+    link.download = 'ADR-v' + version + '-' + run + '.md';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  },
   async getHealth() {
     const res = await axios.get(`${API_BASE}/health`);
     return res.data;
@@ -55,7 +79,7 @@ export const apiClient = {
     return res.data;
   },
 
-  async submitReview(caseId: string, payload: { verdict_id: string; action: string; notes: string; override_reason?: string }) {
+  async submitReview(caseId: string, payload: { run_id: string; version: number; verdict_id: string; action: string; notes: string; override_reason?: string }) {
     const res = await axios.post(`${API_BASE}/cases/${caseId}/review`, payload);
     return res.data;
   },
@@ -65,7 +89,7 @@ export const apiClient = {
     return res.data;
   },
 
-  async getAuditLogs(caseId: string) {
+  async getAuditLogs(caseId: string): Promise<AuditEntry[]> {
     const res = await axios.get(`${API_BASE}/audit/${caseId}`);
     return res.data;
   },

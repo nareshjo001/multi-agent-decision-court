@@ -81,7 +81,7 @@ class ReviewPlan:
         from app.orchestration.court_orchestrator import IncompleteCourt
         if self.review.errors:
             for task in self.tasks.values():
-                if task["status"] == "planned":
+                if task["status"] in ("planned", "running"):
                     task.update(status="blocked", effect="Required work did not finish.")
             raise IncompleteCourt(self.review.errors[0], self.memory.findings, self.review)
 
@@ -95,6 +95,8 @@ class ReviewPlan:
                 self.review.errors.append(role + " missing a prerequisite.")
             return None
         async with self.limit:
+            task["status"] = "running"
+            self.progress("ROLE", "Started " + role.replace("_", " "), role)
             try:
                 result = (await asyncio.wait_for(action(), settings.LLM_TIMEOUT_SECONDS)
                           if local else await action())
@@ -103,6 +105,8 @@ class ReviewPlan:
             except Exception as exc:
                 self.fail(role, exc)
                 return None
+            finally:
+                self.progress("ROLE", role.replace("_", " ") + " · " + task["status"], role)
 
     async def verify(self):
         review = self.review
@@ -197,10 +201,14 @@ class ReviewPlan:
         events = []
 
         def event(phase, message, agent=None):
-            events.append(emit(case.case_id, phase, message, agent=agent))
+            roles = {k: t["status"] for k, t in self.tasks.items()}
+            events.append(emit(case.case_id, phase, message, agent=agent, data={"roles": roles}))
+
+        self.progress = event
 
         event("SUBMITTED", "Reviewing the confirmed decision.")
         self.finish()
+        self.tasks["case_analyst"]["status"] = "running"
         event("ANALYZING", "Reusing the confirmed objective, proposal and claims.", "case_analyst")
         # A startup exception before tasks begin remains a failed start, distinct from missing evidence.
         analysis, _ = await CaseAnalystAgent(self.client("case_analyst")).analyze(case.model_copy(deep=True))
@@ -215,7 +223,11 @@ class ReviewPlan:
         event("INVESTIGATING", f"Checking {len(review.claims)} claims and {len(review.reqs)} requirements.")
         await self.verify()
         self.plan_specialists()
+        event("PLANNED", "Selected roles from the verified checks.")
         await self.opinions()
+        for role in ("alternative_generator", "risk_analyst"):
+            self.tasks[role]["status"] = "running"
+        event("COMPARING", "Comparing operating effort and risks.")
         try:
             options = AlternativeGeneratorAgent.compare_options(review, self.profile)
             self.court["options"] = options
@@ -231,7 +243,7 @@ class ReviewPlan:
         reconciled = []
         if self.contested:
             event("DEBATING", f"Checking {len(self.contested)} material issues against the recorded evidence.")
-            reconciled = debate(review, self.contested, memory, self.fail)
+            reconciled = debate(review, self.contested, memory, self.fail, event)
             self.finish()
             for role in ("prosecution", "defense", "reconciliation", "cross_examiner"):
                 self.tasks[role]["status"] = "complete"

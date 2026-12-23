@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ProviderBanner, ReviewDraft } from '../components/DraftFields';
 import { ReviewTrace } from '../components/ReviewTrace';
-import { ReviewState, ProviderScope, CaseResponse, VerdictData, CourtEvent, ArgumentItem, CrossExamTurnItem } from '../types';
+import {ProviderScope, CaseResponse, Trial, AuditEntry, CourtEvent} from '../types';
 import { apiClient } from '../api/client';
 import { LiveCourtRoom } from '../components/LiveCourtRoom';
 import { DecisionGraphViewer } from '../components/DecisionGraphViewer';
@@ -23,270 +23,273 @@ import {
   History,
 } from 'lucide-react';
 
-export const CaseWorkspace: React.FC = () => {
-  const { caseId } = useParams<{ caseId: string }>();
-  const [scope, setScope] = useState<ProviderScope>();
-  const [caseData, setCaseData] = useState<CaseResponse | null>(null);
-  const [verdict, setVerdict] = useState<VerdictData | null>(null);
+export function CaseWorkspace() {
+  const {caseId} = useParams();
+  return caseId ? <Workspace key={caseId} id={caseId}/> : null;
+}
+
+type HistoryData = Awaited<ReturnType<typeof apiClient.history>>;
+type Loaded = {current: CaseResponse; history: HistoryData; scope: ProviderScope; trial?: Trial; audit: AuditEntry[]};
+
+function Workspace({id}: {id: string}) {
+  const [loaded, setLoaded] = useState<Loaded>();
+  const [choice, setChoice] = useState('');
+  const [tab, setTab] = useState('court');
+  const [target, setTarget] = useState('');
+  const [source, setSource] = useState<{id: string; line?: number}>();
   const [events, setEvents] = useState<CourtEvent[]>([]);
-  const [argumentsList, setArgumentsList] = useState<ArgumentItem[]>([]);
-  const [crossExams, setCrossExams] = useState<CrossExamTurnItem[]>([]);
-  const [activeTab, setActiveTab] = useState<string>('court');
-  const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [loading, setLoading] = useState<boolean>(true);
-
-  const [record, setRecord] = useState('');
-  const [partial, setPartial] = useState<ReviewState>();
+  const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const revision = useRef(0);
+  const [starting, setStarting] = useState(false);
+  const [connection, setConnection] = useState('');
+  const generation = useRef(0);
+  const pending = useRef(false);
+  const content = useRef<HTMLDivElement>(null);
 
-  const clearResult = () => {
-    setVerdict(null);
-    setRecord('');
-    setPartial(undefined);
-    setArgumentsList([]);
-    setCrossExams([]);
-    setEvents([]);
-    setNotice('');
-  };
-
-  const refresh = async () => {
-    if (!caseId) return;
-    const request = ++revision.current;
+  const refresh = React.useCallback(async (selection = '', retry = true): Promise<void> => {
+    const request = ++generation.current;
     try {
-      const [item, health] = await Promise.all([apiClient.getCase(caseId), apiClient.getHealth()]);
-      const ready = ['VERDICT_READY', 'HUMAN_REVIEW', 'CLOSED'].includes(item.state);
-      const [details, result] = await Promise.all([
-        apiClient.getFindings(caseId),
-        ready ? apiClient.getVerdict(caseId) : null,
+      const [current, history, health, audit] = await Promise.all([
+        apiClient.getCase(id), apiClient.history(id), apiClient.getHealth(), apiClient.getAuditLogs(id),
       ]);
-      if (request !== revision.current) return;
-      if (result && result.run_id !== details.run_id) throw new Error('Trial changed');
-      setScope(health.provider_scope);
-      setCaseData({ ...item, graph: result?.graph ?? details.graph ?? item.graph });
-      setRecord(result?.report?.markdown_content ?? '');
-      setPartial(details.review ?? undefined);
-      setVerdict(result?.verdict ?? null);
-      setArgumentsList(details.arguments ?? []);
-      setCrossExams(details.cross_examinations ?? []);
-      if (item.state !== 'ANALYZING') setEvents(details.events ?? []);
-      setIsRunning(item.state === 'ANALYZING');
-      setNotice(details.cause || result?.historical_details || '');
+      if (history.version !== current.version || history.state !== current.state) {
+        if (retry) return await refresh(selection, false);
+        throw new Error('Case changed during load');
+      }
+      const latest = history.runs[0];
+      const key = selection || (latest?.version === current.version ? latest.run_id : '');
+      const trial = key && !selection.startsWith('legacy:') ? await apiClient.trial(id, key) : undefined;
+      if (request !== generation.current) return;
+      if (trial && (trial.case_id !== id || trial.run_id !== key)) throw new Error();
+      if (trial && !selection && trial.status !== latest?.status) {
+        // A run finished between the summary and snapshot reads.
+        if (retry) return await refresh(selection, false);
+        throw new Error('Trial changed during load');
+      }
+      setLoaded({current, history, scope: health.provider_scope, trial, audit});
+      setError('');
+      setEvents(trial?.snapshot.events || []);
     } catch {
-      if (request !== revision.current) return;
-      clearResult();
-      setIsRunning(false);
-      setNotice('Could not load the current trial. Refresh to try again.');
-    } finally {
-      if (request === revision.current) setLoading(false);
+      if (request === generation.current) setError('Could not load this case and its saved trial.');
     }
-  };
+  }, [id]);
 
   useEffect(() => {
-    if (!caseId) return;
-    clearResult();
-    setCaseData(null);
-    setLoading(true);
-    setIsRunning(false);
-    void refresh();
-    const socket = new WebSocket('ws://localhost:8000/api/cases/' + caseId + '/ws');
-    socket.onmessage = (msg) => {
-      const data: CourtEvent = JSON.parse(msg.data);
-      if (data.phase === 'SUBMITTED') {
-        ++revision.current;
-        clearResult();
-        setIsRunning(true);
-      }
-      setEvents((prev) => [...prev.filter(e => e.run_id === data.run_id), data]);
-      if (['VERDICT_READY', 'INCOMPLETE', 'FAILED', 'CANCELLED'].includes(data.phase)) {
-        void refresh();
-      }
+    void refresh(choice);
+    return () => { ++generation.current; };
+  }, [choice, refresh]);
+
+  const runningId = loaded?.trial?.status === 'RUNNING' ? loaded.trial.run_id : '';
+  useEffect(() => {
+    if (!runningId) return;
+    let closed = false, cursor = 0, retry = 0, socket: WebSocket | undefined;
+    const connect = () => {
+      if (closed) return;
+      setConnection(cursor ? 'Reconnecting' : 'Connecting');
+      socket = apiClient.events(id, runningId, cursor);
+      socket.onopen = () => setConnection('Connected');
+      socket.onmessage = msg => {
+        if (closed) return;
+        const event: CourtEvent = JSON.parse(msg.data);
+        if (event.case_id !== id || event.run_id !== runningId || event.sequence <= cursor) return;
+        if (event.sequence !== cursor + 1) { socket?.close(); return; }
+        cursor = event.sequence;
+        setEvents(previous => previous.some(e => e.sequence === event.sequence) ? previous : [...previous, event]);
+        if (['VERDICT_READY','FAILED','INCOMPLETE','CANCELLED'].includes(event.phase)) void refresh(choice);
+      };
+      socket.onclose = () => {
+        if (closed) return;
+        setConnection('Reconnecting to saved events');
+        retry = window.setTimeout(connect, 650);
+      };
     };
-    const onFocus = () => { void refresh(); };
-    window.addEventListener('focus', onFocus);
+    connect();
+    const timer = window.setInterval(async () => {
+      try {
+        const latest = await apiClient.trial(id, runningId);
+        if (closed) return;
+        if (latest.status !== 'RUNNING') void refresh(choice);
+        else if (socket?.readyState !== WebSocket.OPEN) setEvents(latest.snapshot.events || []);
+      } catch { if (!closed) setConnection('Checking connection…'); }
+    }, 4000);
     return () => {
-      ++revision.current;
-      window.removeEventListener('focus', onFocus);
-      socket.onmessage = null;
-      socket.close();
+      closed = true;
+      window.clearInterval(timer);
+      window.clearTimeout(retry);
+      socket?.close();
     };
-  }, [caseId]);
+  }, [id, runningId, choice, refresh]);
 
-  useEffect(() => {
-    if (!isRunning) return;
-    const timer = window.setInterval(refresh, 5000);
-    return () => window.clearInterval(timer);
-  }, [isRunning, caseId]);
-
-  const handleStartCourt = async () => {
-    if (!caseId || isRunning) return;
-    ++revision.current;
-    clearResult();
-    setIsRunning(true);
+  const start = async () => {
+    if (pending.current || runningId || choice) return;
+    pending.current = true;
+    setStarting(true);
+    setNotice('');
+    setEvents([]);
+    // The existing start endpoint returns the final result. Discover its saved run while it runs.
+    const timer = window.setInterval(async () => {
+      try {
+        const latest = (await apiClient.history(id)).runs[0];
+        if (pending.current && latest?.status === 'RUNNING') {
+          window.clearInterval(timer);
+          await refresh();
+        }
+      } catch { /* The final refresh also covers a transient connection failure. */ }
+    }, 250);
     try {
-      await apiClient.startCourt(caseId);
-      setActiveTab('verdict');
+      await apiClient.startCourt(id);
+      setTab('verdict');
     } catch {
-      setNotice('Trial could not finish. Checking saved status.');
+      setNotice('The trial could not finish normally. Check its saved status before retrying.');
     } finally {
+      window.clearInterval(timer);
+      pending.current = false;
       await refresh();
+      setStarting(false);
     }
   };
 
-  if (!loading && !caseData) {
-    return <p role="alert" className="p-8 text-amber-300">{notice || 'Case unavailable.'}</p>;
+  function navigate(next: string) {
+    setTab(next);
+    requestAnimationFrame(() => {
+      content.current?.focus({preventScroll:true});
+      content.current?.scrollIntoView({block:'start'});
+    });
   }
 
-  if (loading || !caseData) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 py-24 text-center text-slate-500 font-mono">
-        <div className="w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-        Loading Decision Case Workspace...
-      </div>
-    );
+  function inspect(key: string) {
+    setTarget(key);
+    navigate('graph');
   }
 
-  const confirmed = caseData.data.confirmed && scope && caseData.data.provider_scope &&
-    (Object.keys(scope) as (keyof ProviderScope)[]).every(key => caseData.data.provider_scope?.[key] === scope[key]);
-  const showDraft = activeTab === 'draft' || (activeTab === 'court' && !confirmed);
+  function choose(value: string) {
+    setNotice('');
+    setTarget('');
+    setSource(undefined);
+    setChoice(value);
+    setLoaded(undefined);
+    setTab(value ? 'verdict' : 'court');
+  }
+
+  if (error) return <div role="alert" className="mx-auto max-w-4xl space-x-4 p-8 text-amber-200">
+    {error} <button className="underline" onClick={() => void refresh(choice)}>Retry case</button>
+    <Link to="/">Back to Portfolio</Link>
+  </div>;
+  if (!loaded) return <p className="p-10 text-center" role="status">Loading case…</p>;
+
+  const {current, history, trial, scope, audit} = loaded;
+  const legacy = history.legacy_verdicts.find(v => 'legacy:' + v.verdict_id === choice);
+  const archived = !!choice;
+  const running = !!runningId || starting;
+  const snapshot = starting && !runningId ? undefined : trial?.snapshot;
+  const verdict = snapshot?.verdict || legacy?.verdict;
+  const review = verdict?.review || snapshot?.review;
+  const data = trial?.input ?? current.data;
+  const confirmed = current.data.confirmed && current.data.provider_scope &&
+    (Object.keys(scope) as (keyof ProviderScope)[]).every(key => current.data.provider_scope?.[key] === scope[key]);
+  const showDraft = !archived && !running && (tab === 'draft' || (tab === 'court' && !confirmed));
+  const graph = snapshot?.graph_data ?? (!archived ? current.graph : undefined);
+  const editable = !running && !archived;
   const tabs = [
-    { id: 'draft', label: 'Review draft', icon: FileText },
-    { id: 'court', label: 'Live Court Room', icon: Gavel },
-    { id: 'graph', label: 'Decision Graph', icon: Network },
-    { id: 'evidence', label: 'Evidence & Documents', icon: FileText },
-    { id: 'debate', label: 'Adversarial Debate', icon: Swords },
-    { id: 'whatif', label: 'What-If Sandbox', icon: Sliders },
-    { id: 'verdict', label: 'Verdict & Report', icon: Award },
+    {id:'draft', label:'Review draft', icon:FileText},
+    {id:'court', label:'Live Court Room', icon:Gavel},
+    {id:'graph', label:'Decision Graph', icon:Network},
+    {id:'evidence', label:'Evidence & Documents', icon:FileText},
+    {id:'debate', label:'Adversarial Debate', icon:Swords},
+    {id:'whatif', label:'What-If Sandbox', icon:Sliders},
+    {id:'verdict', label:'Verdict & Report', icon:Award},
   ];
-
-  return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
-      {/* Back Link & Case Header */}
-      <div className="space-y-3">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-400 hover:text-white transition-colors"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Portfolio
-        </Link>
-
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 bg-slate-900/80 border border-slate-800 rounded-2xl p-6">
-          <div>
-            <div className="flex items-center gap-3">
-              <span className="font-mono text-xs text-indigo-400 font-bold bg-indigo-500/10 px-2.5 py-0.5 rounded border border-indigo-500/20">
-                {caseData.case_id}
-              </span>
-              <span className="text-xs font-mono px-2.5 py-0.5 rounded-full border border-slate-700 bg-slate-800 text-slate-300">
-                State: {caseData.state}
-              </span>
-              <span className="text-xs font-mono text-slate-500">Version {caseData.version}</span>
-            </div>
-            <h1 className="text-2xl font-bold text-white mt-1">{caseData.title}</h1>
-            <p className="text-xs text-slate-400 mt-1 max-w-3xl line-clamp-2">
-              <span className="text-slate-500">Proposed Decision:</span> {caseData.proposed_decision}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="text-right text-xs font-mono text-slate-400 hidden sm:block">
-              <div>{caseData.data?.claims?.length || 0} Claims Extracted</div>
-              <div className="text-slate-500">{caseData.data?.evidence?.length || 0} Evidence Items</div>
-            </div>
-          </div>
-        </div>
+  const currentRun = history.runs[0]?.version === current.version ? history.runs[0] : undefined;
+  const visibleAudit = archived ? audit.filter(a => trial && (a.details.run_id === trial.run_id ||
+    (!a.details.run_id && a.details.version === trial.version))) : audit;
+  return <div className="mx-auto max-w-7xl space-y-5 px-4 py-7 sm:px-6">
+    <Link to="/" className="inline-flex items-center gap-2 text-sm text-slate-300"><ArrowLeft size={15}/>Back to Portfolio</Link>
+    <header className="flex flex-wrap items-center justify-between gap-5 rounded-2xl border border-slate-800 bg-slate-900 p-5">
+      <div className="min-w-0 flex-1 basis-72">
+        <p className="text-xs font-medium uppercase tracking-wider text-indigo-300">
+          Version {trial?.version ?? legacy?.version ?? current.version} · {archived ? 'Read only · ' + (trial?.status || 'Legacy') : current.state}
+        </p>
+        <h1 className="mt-2 break-words text-2xl font-bold">{legacy ? 'Historical decision' : data.title}</h1>
+        {!legacy && <p className="mt-1 break-words text-sm text-slate-300">{data.proposed_decision}</p>}
+        <p className="mt-2 break-all font-mono text-xs text-slate-400">{id}</p>
       </div>
-
-      {scope && !showDraft && <ProviderBanner scope={caseData.data.confirmed && verdict ? caseData.data.provider_scope || scope : scope}/>}
-      {!!caseData.data.exclusions?.length && <p className="text-sm text-amber-300">
-        Excluded material cannot support this decision. {caseData.data.exclusions.join(' · ')}
-      </p>}
-      {notice && <p role="status" className="text-sm text-amber-300">{notice}</p>}
-
-      {/* Navigation Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-800 overflow-x-auto pb-px">
-        {tabs.map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-2 px-4 py-3 text-xs font-mono font-medium border-b-2 transition-all whitespace-nowrap ${
-                isActive
-                  ? 'border-indigo-500 text-indigo-400 bg-indigo-500/5'
-                  : 'border-transparent text-slate-400 hover:text-slate-200 hover:border-slate-700'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              {tab.label}
-              {tab.id === 'verdict' && verdict && (
-                <span className="w-2 h-2 rounded-full bg-emerald-400" />
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Tab Content */}
-      <div className="mt-6">
-        {scope && !isRunning && (
-          <div hidden={!showDraft}>
-            <ReviewDraft key={caseData.case_id + String(caseData.data.confirmed) + JSON.stringify(scope)}
-              item={caseData} scope={scope}
-              onConfirmed={() => { clearResult(); setActiveTab('court'); void refresh(); }}/>
-          </div>
-        )}
-        {activeTab === 'draft' && isRunning && <p>Editing is paused during a trial.</p>}
-        {activeTab === 'court' && (confirmed || isRunning) && (
-          <LiveCourtRoom
-            caseId={caseId!}
-            state={isRunning ? 'ANALYZING' : caseData.state}
-            events={events}
-            onStartCourt={handleStartCourt}
-            isRunning={isRunning}
-          />
-        )}
-
-        {activeTab === 'graph' && <div className="space-y-4">
-          {(verdict?.review || partial) && <ReviewTrace review={(verdict?.review || partial)!}/>}
-          <DecisionGraphViewer key={verdict?.verdict_id || caseData.state} graph={caseData.graph} />
-        </div>}
-
-        {activeTab === 'evidence' && (
-          <EvidenceExplorer
-            caseId={caseId!}
-            evidence={caseData.data?.evidence || []}
-            onEvidenceUploaded={() => {
-              clearResult();
-              void refresh();
-            }}
-          />
-        )}
-
-        {activeTab === 'debate' && (
-          <AdversarialDebateView
-            argumentsList={argumentsList}
-            crossExaminations={crossExams}
-          />
-        )}
-
-        {activeTab === 'whatif' && <WhatIfSandbox caseId={caseId!} />}
-
-        {activeTab === 'verdict' && partial && <div className="space-y-4">
-          <h2 className="text-xl text-amber-300">Incomplete review · no sign-off</h2>
-          <ReviewTrace review={partial}/>
-        </div>}
-        {activeTab === 'verdict' && !partial && (
-          <VerdictDashboard
-            caseId={caseId!}
-            verdict={verdict}
-            record={record}
-            key={verdict?.verdict_id}
-            onReviewSubmitted={refresh}
-          />
-        )}
-      </div>
+      <label className="min-w-0 max-w-full text-sm text-slate-300">Run history
+        <select className="mt-1 block w-full max-w-xs rounded-lg border border-slate-700 bg-slate-950 p-2"
+          disabled={starting} value={choice} onChange={e => choose(e.target.value)}>
+          <option value="">Current · v{current.version} · {currentRun?.run_id || 'Draft'}</option>
+          {history.runs.filter(r => r.run_id !== currentRun?.run_id).map(r =>
+            <option key={r.run_id} value={r.run_id}>v{r.version} · {r.status} · {r.run_id}</option>)}
+          {history.legacy_verdicts.map(v => <option key={v.verdict_id} value={'legacy:' + v.verdict_id}>Legacy · {v.verdict_id}</option>)}
+        </select>
+      </label>
+    </header>
+    {archived && <p className="text-sm text-amber-200">Viewing saved history. <button className="underline" onClick={() => choose('')}>Return to current case</button></p>}
+    {!showDraft && !legacy && <ProviderBanner scope={trial && data.provider_scope?.mode ? data.provider_scope : scope}/>}
+    {!legacy && !!data.exclusions?.length && <details className="break-words text-sm text-amber-300">
+      <summary className="cursor-pointer">Excluded material cannot support this decision · {data.exclusions.length} exclusions</summary>
+      <ul>{data.exclusions.map((item,i) => <li className="mt-1" key={i}>{item}</li>)}</ul>
+    </details>}
+    {(notice || trial?.cause) && <p role="status" className="text-sm text-amber-200">{notice} {trial?.cause}</p>}
+    <nav aria-label="Case views" className="flex flex-wrap gap-1 border-b border-slate-800">
+      {tabs.map(({id:key,label,icon:Icon}) => <button key={key} aria-pressed={showDraft ? key === 'draft' : key === tab}
+        onClick={() => {setSource(undefined); setTab(key);}}
+        className="flex items-center gap-2 rounded-t-lg border-b-2 border-transparent px-3 py-3 text-xs text-slate-300 hover:bg-slate-900 aria-pressed:border-indigo-400 aria-pressed:bg-indigo-500/10 aria-pressed:text-indigo-200">
+        <Icon size={15}/>{label}</button>)}
+    </nav>
+    <div tabIndex={-1} ref={content} className="space-y-4 scroll-mt-24">
+      {editable && <div hidden={!showDraft}>
+        <ReviewDraft key={id + String(current.data.confirmed) + JSON.stringify(scope)} item={current} scope={scope}
+          onConfirmed={() => { setNotice(''); setTarget(''); setTab('court'); void refresh(); }}/>
+      </div>}
+      {tab === 'draft' && !editable && (trial ? <section className="space-y-4 rounded-xl border border-slate-700 bg-slate-900 p-5">
+        <h2 className="text-lg font-semibold">Saved inputs · Version {trial.version}</h2>
+        <p className="text-sm text-slate-300">Read only. This trial used the following decision fields and approved excerpts.</p>
+        <dl className="grid gap-3 text-sm sm:grid-cols-2">
+          {Object.entries({Problem:data.problem, Proposal:data.proposed_decision, 'Current system':data.current_system,
+            Workload:data.workload, Target:data.target_metric, Units:data.units, Context:data.context,
+            Requirements:data.requirements?.map(r => (r.is_critical ? 'Hard · ' : '') + r.description),
+            Constraints:data.constraints?.map(r => r.description), Assumptions:data.assumptions?.map(a => a.statement),
+            Alternatives:data.alternatives?.map(a => a.title), Gaps:data.known_gaps}).map(([label,value]) =>
+            <div className="break-words" key={label}><dt className="text-indigo-300">{label}</dt>
+              <dd>{(Array.isArray(value) ? value.join(' · ') : value) || 'Unspecified'}</dd></div>)}
+        </dl>
+        {data.claims.map(c => <button key={c.claim_id} className="block text-left text-indigo-200 underline"
+          onClick={() => inspect(c.claim_id)}>{c.statement}</button>)}
+        <button className="text-indigo-200 underline" onClick={() => navigate('evidence')}>Approved excerpts · {data.evidence.length}</button>
+      </section> : <p>Saved inputs are unavailable for this attempt.</p>)}
+      {tab === 'court' && !showDraft && <LiveCourtRoom state={running ? 'ANALYZING' : current.state} caseId={id}
+        events={events} review={review} connection={runningId ? connection : ''} archived={archived}
+        onStartCourt={start} isRunning={running}/>}
+      {tab === 'graph' && (graph ? <>
+        <DecisionGraphViewer key={trial?.run_id || current.version} graph={graph} selected={target} review={review}
+          onSelect={setTarget} onEvidence={(key,line) => { setSource({id:key,line}); navigate('evidence'); }}
+          onEdit={editable ? key => {
+            navigate('draft');
+            requestAnimationFrame(() => document.getElementById('claim-input-' + key)?.focus());
+          } : undefined} onVerdict={() => navigate('verdict')}/>
+        {review && <ReviewTrace review={review} onInspect={inspect}/>}
+      </> : <p>No graph saved for this attempt.</p>)}
+      {tab === 'evidence' && legacy && <p>No versioned sources saved for this legacy result.</p>}
+      {tab === 'evidence' && !legacy && <EvidenceExplorer caseId={id} evidence={data.evidence || []}
+        readOnly={!editable} focus={source} onBack={() => inspect(target)}
+        onEvidenceUploaded={() => {setTarget(''); setSource(undefined); void refresh(); }}/>}
+      {tab === 'debate' && <AdversarialDebateView argumentsList={snapshot?.arguments ?? []}
+        crossExaminations={snapshot?.cross_examinations ?? []} review={review} onInspect={inspect}/>}
+      {tab === 'whatif' && (archived ? <p>Historical runs are read only.</p> : <WhatIfSandbox caseId={id}/>)}
+      {tab === 'verdict' && (snapshot?.review && !verdict ? <>
+        <h2 className="text-xl text-amber-300">Incomplete review · no sign-off</h2>
+        <ReviewTrace review={snapshot.review} onInspect={inspect}/>
+      </> : <VerdictDashboard key={trial?.run_id ?? choice} caseId={id} verdict={verdict || null}
+        trial={trial} canReview={!archived && !running && current.state === 'VERDICT_READY' && trial?.run_id === currentRun?.run_id}
+        record={trial?.record} onInspect={inspect} onReviewSubmitted={() => void refresh()}/>)}
     </div>
-  );
-};
+    <details className="rounded-xl border border-slate-800 p-4 text-sm">
+      <summary className="cursor-pointer font-medium text-indigo-200">Activity history · {visibleAudit.length}</summary>
+      <button className="my-3 underline" onClick={() => void refresh(choice)}>Refresh history</button>
+      {visibleAudit.slice().reverse().map(a => <div key={a.id} className="border-t border-slate-800 py-3">
+        <p>{a.event_type.replace(/_/g,' ')} · {a.actor} · {new Date(a.timestamp + 'Z').toLocaleString()}</p>
+        <p className="mt-1 break-all text-xs text-slate-400">{Object.entries(a.details).map(([k,v]) => k + ' ' + v).join(' · ')}</p>
+      </div>)}
+    </details>
+  </div>;
+}

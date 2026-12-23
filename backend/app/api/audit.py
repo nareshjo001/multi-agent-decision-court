@@ -12,6 +12,12 @@ from app.api.auth import require_case
 from app.models.database import get_db
 from app.models.db_models import AuditLogDB
 
+# Exclude filenames, narratives, reviewer notes, provider messages and source text.
+PUBLIC_FIELDS = {"run_id", "version", "verdict_id", "verdict", "review_id", "source_id", "snapshot",
+                 "chunks_count", "target_id", "status", "role", "attempt", "rounds", "prior_run_id",
+                 "included", "evidence_id", "sequence", "relation"}
+
+
 router = APIRouter(prefix="/api/audit", tags=["Audit"])
 
 
@@ -19,7 +25,7 @@ router = APIRouter(prefix="/api/audit", tags=["Audit"])
 async def get_case_audit_logs(case_id: str, db: AsyncSession = Depends(get_db)):
     await require_case(db, case_id)
     result = await db.execute(
-        select(AuditLogDB).where(AuditLogDB.case_id == case_id).order_by(AuditLogDB.timestamp.asc())
+        select(AuditLogDB).where(AuditLogDB.case_id == case_id).order_by(AuditLogDB.id.asc())
     )
     logs = result.scalars().all()
     return [
@@ -28,7 +34,7 @@ async def get_case_audit_logs(case_id: str, db: AsyncSession = Depends(get_db)):
             "case_id": l.case_id,
             "event_type": l.event_type,
             "actor": l.actor,
-            "details": json.loads(l.details or "{}"),
+            "details": {k: v for k, v in json.loads(l.details or "{}").items() if k in PUBLIC_FIELDS},
             "timestamp": l.timestamp.isoformat(),
         }
         for l in logs

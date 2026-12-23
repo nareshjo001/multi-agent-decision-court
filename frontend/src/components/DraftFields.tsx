@@ -123,7 +123,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       <summary className="cursor-pointer font-medium text-indigo-200">How the court checks a limit</summary>
       <p className="mt-3">Use one limit per line. For example, enter <code>Cost &lt;= 10</code> as a hard requirement and add <code>Cost = 11</code> as evidence. This blocks approval.</p>
       <p className="mt-3">For <code>p95 latency &lt;= 200 ms</code>, add a measurement with the same workload, units and percentile. Link it to the claim below. On separate lines, enter <code>Current | p95 latency = 250 ms</code> and <code>p95 latency = 180 ms</code>.</p>
-      <p className="mt-3">This bounded check covers cost, latency, throughput and operational steps. Label alternative readings with their exact option name followed by a vertical bar. Unmatched text stays unverified.</p>
+      <p className="mt-3">This bounded check covers cost, latency, throughput, restart survival and operational steps. Label alternative readings with their exact option name followed by a vertical bar. Unmatched text stays unverified.</p>
     </details>
     <DraftFields form={form} change={updateForm} inferred={d.inferred_fields}/>
     {(!form.target_metric?.trim() || !form.workload?.trim()) &&
@@ -141,7 +141,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       <pre className="mt-3 max-h-52 overflow-auto whitespace-pre-wrap text-xs">{e.content}</pre>
     </details>)}
     {!selected.length && <p className="text-sm text-amber-300">Without a selected source, the result will be insufficient evidence.</p>}
-    {claims.map((text, i) => <div key={i} className="space-y-2 rounded-lg bg-slate-950 p-4 text-sm">
+    {claims.map((text, i) => <div key={i} id={'claim-input-' + d.claims[i]?.claim_id} tabIndex={-1} className="space-y-2 rounded-lg bg-slate-950 p-4 text-sm">
       <div className="text-xs uppercase text-indigo-300">{d.claims[i]?.origin || 'supplied'} {d.claims[i]?.source_line && ' · narrative line ' + d.claims[i].source_line}</div>
       <p>{text}</p>
       {d.claims[i]?.original_statement && d.claims[i].original_statement !== text &&
@@ -154,6 +154,12 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
           setLinks(next);
         }}>{selected.map(e => <option key={e.evidence_id} value={e.evidence_id}>{e.source_reference} · {e.content.slice(0, 80)}</option>)}</select>
       </label>}
+      {selected.filter(e => links[i]?.includes(e.evidence_id)).map(e => <button type="button" key={e.evidence_id}
+        className="block text-left text-amber-200 underline" onClick={() => {
+          setLinks(old => old.map((ids,j) => j === i ? ids.filter(id => id !== e.evidence_id) : ids));
+          setConsent(false);
+        }}>Remove incorrect link · {e.source_reference}</button>)}
+      {!!selected.length && <p className="text-xs text-slate-400">Removing a link keeps the excerpt searchable. Uncheck the excerpt above to exclude it from the new version.</p>}
     </div>)}
     {scope.mode === 'LIVE' && <label className="flex items-center gap-2 text-sm"><input type="checkbox" required checked={consent}
       onChange={ev => setConsent(ev.target.checked)}/>Allow this provider to process these fields and selected excerpts for this version, including retries and What-If.</label>}

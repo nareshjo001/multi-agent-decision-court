@@ -3,27 +3,29 @@ import { EvidenceItem } from '../types';
 import { apiClient } from '../api/client';
 import { actionStyle, inputStyle } from './DraftFields';
 
-export function Excerpt({ item }: {item: EvidenceItem}) {
+export function Excerpt({ item, focus }: {item: EvidenceItem; focus?: {line?: number}}) {
   const m = item.metadata;
-  return <details className="rounded-xl border border-slate-700 bg-slate-950 p-4 text-sm">
+  return <details open={focus ? true : undefined} className="rounded-xl border border-slate-700 bg-slate-950 p-4 text-sm">
     <summary className="cursor-pointer break-words font-medium text-indigo-300">{item.source_reference}</summary>
     <p className="mt-3 text-slate-400">{item.provenance_reason}</p>
     <dl className="my-3 grid gap-2 text-xs text-slate-300 sm:grid-cols-2">
       {Object.entries({ excerpt: item.evidence_id, source: m?.source_id, origin: m?.origin, revision: m?.revision,
         snapshot: m?.snapshot, observed: m?.observed_at || 'Unknown', uploaded: item.timestamp,
         workload: m?.workload, environment: m?.environment, window: m?.time_window, units: m?.units,
-        percentile: m?.percentile }).map(([key, value]) => value && <div key={key}>
+        methodology: m?.methodology, percentile: m?.percentile }).map(([key, value]) => value && <div key={key}>
           <dt className="uppercase text-slate-500">{key}</dt><dd className="break-all">{value}</dd>
         </div>)}
     </dl>
     {m?.limitations?.map((note: string) => <p key={note} className="text-xs text-amber-300">{note}</p>)}
-    <pre className="mt-3 max-h-64 overflow-auto whitespace-pre text-xs">{item.content}</pre>
+    <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{item.content.split('\n').map((text,i) =>
+      focus?.line === (m?.line_start || 1) + i ? <mark key={i} className="bg-amber-200">{text}{'\n'}</mark> : text + '\n')}</pre>
   </details>;
 }
 
 type Preview = {version: number; snapshot: string; excerpts: EvidenceItem[]};
 
-export function EvidenceExplorer({caseId, evidence, onEvidenceUploaded}: {
+export function EvidenceExplorer({caseId, evidence, onEvidenceUploaded, readOnly, focus, onBack}: {
+  readOnly?: boolean; focus?: {id: string; line?: number}; onBack: () => void;
   caseId: string; evidence: EvidenceItem[]; onEvidenceUploaded: () => void;
 }) {
   const [origin, setOrigin] = useState('file');
@@ -57,8 +59,16 @@ export function EvidenceExplorer({caseId, evidence, onEvidenceUploaded}: {
       setPreview(undefined);
     } finally { setBusy(false); }
   }
+  const selected = evidence.find(e => e.evidence_id === focus?.id);
+  React.useEffect(() => {
+    if (focus) document.querySelector('#focused-source mark')?.scrollIntoView({block:'center'});
+  }, [focus]);
+  if (focus) return <section id="focused-source" className="space-y-4">
+    <button className="text-indigo-200 underline" onClick={onBack}>Back to selected node</button>
+    {selected ? <Excerpt item={selected} focus={focus}/> : <p>Excerpt unavailable in this version.</p>}
+  </section>;
   return <div className="space-y-5">
-    <form onSubmit={send} className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6">
+    {!readOnly && <form onSubmit={send} className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6">
       <h2 className="text-xl font-bold">Add a selected source</h2>
       <p className="text-sm text-slate-400">Use source code, manifests, README, configuration excerpts, PDF, DOCX, TXT or JSON. Remove credentials first. Up to 2 MiB per file and 8 MiB per case.</p>
       <fieldset disabled={busy || !!preview} className="space-y-4">
@@ -72,7 +82,7 @@ export function EvidenceExplorer({caseId, evidence, onEvidenceUploaded}: {
         </> : <label className="block text-sm">Exact excerpt<textarea className={inputStyle} rows={5} required value={text} onChange={e => setText(e.target.value)}/></label>}
         {field('revision', 'Reviewed revision · a snapshot is recorded automatically')}
         {origin === 'measurement' && <div className="grid gap-3 sm:grid-cols-2">
-          {field('workload','Workload')}{field('environment','Environment')}{field('time_window','Time window')}
+          {field('workload','Workload')}{field('environment','Environment')}{field('time_window','Time window')}{field('methodology','Test method')}
           {field('units','Units')}{field('percentile','Percentile')}{field('observed_at','Observation date and time')}
         </div>}
       </fieldset>
@@ -83,7 +93,7 @@ export function EvidenceExplorer({caseId, evidence, onEvidenceUploaded}: {
       </>}
       <button className={actionStyle} disabled={busy}>{busy ? 'Checking…' : preview ? 'Add to draft' : 'Preview source'}</button>
       {message && <p role="status" className="text-sm text-amber-300">{message}</p>}
-    </form>
+    </form>}
     <h3 className="font-semibold">Saved excerpts · {evidence.length}</h3>
     {evidence.map(e => <Excerpt key={e.evidence_id} item={e}/>)}
   </div>;

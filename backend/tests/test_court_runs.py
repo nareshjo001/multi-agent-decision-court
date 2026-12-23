@@ -130,7 +130,7 @@ async def test_concurrent_start_repeat_and_memory_loss(client, monkeypatch):
     assert (await client.post(path + "/what-if", json={"condition": "Load doubles"})).json()["run_id"] == b["run_id"]
     stale = await client.post(path + "/review", json={"verdict_id": a["verdict_id"], "notes": "stale"})
     assert stale.status_code == 409
-    review = (await client.post(path + "/review", json={"verdict_id": b["verdict_id"], "notes": "ok"})).json()
+    review = (await client.post(path + "/review", json={"verdict_id": b["verdict_id"], "action": "ACCEPT", "notes": "ok"})).json()
     assert review["run_id"] == b["run_id"] and review["review_id"].startswith("REV-")
     assert (await client.post(path + "/upload", files={"file": ("test.txt", b"More data.")})).status_code == 200
     assert (await client.get(path + "/verdict")).status_code == 404

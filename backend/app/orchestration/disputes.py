@@ -42,8 +42,17 @@ def check_argument(arg, key, side, references):
         raise ValueError("Argument does not match the verified evidence for this side")
 
 
-def debate(review, rows, memory, fail):
+def debate(review, rows, memory, fail, progress):
     reconciled = []
+
+    def begin(role):
+        # Roles may examine many targets. Emit the transition once for the entire batch.
+        task = review.court["tasks"][role]
+        if task["status"] == "planned":
+            task["status"] = "running"
+            progress("ROLE", "Started " + role.replace("_", " "), role)
+        return role
+
     for row in rows:
         key = row["target_id"]
         selected = review.selection[key]
@@ -53,20 +62,20 @@ def debate(review, rows, memory, fail):
         supporting = [c for c in evidence if c["option"] == "Proposal" and c["meets"]]
         objections = opposed or [c for c in evidence if c["option"] != "Proposal" and c["meets"]]
         try:
-            role = "prosecution"
+            role = begin("prosecution")
             challenger = ProsecutionAgent.challenge(row, objections, review.court["options"])
             check_argument(challenger, key, "PROSECUTION", objections)
-            role = "defense"
+            role = begin("defense")
             response = DefenseAgent.answer(row, supporting, opposed)
             check_argument(response, key, "DEFENSE", supporting)
-            role = "reconciliation"
+            role = begin("reconciliation")
             refs = [review.sources[eid] for eid in selected["evidence_ids"]]
             comparison = EvidenceReconciliationEngine.compare_sources(row, refs, selected.get("flags", []))
             if (comparison.topic_or_claim_id != key or
                     set(comparison.conflicting_evidence_ids) - set(selected["evidence_ids"]) or
                     (row["conflict"] and comparison.status.value != "UNRESOLVED")):
                 raise ValueError("Invalid source comparison")
-            role = "cross_examiner"
+            role = begin("cross_examiner")
             turns, stop = CrossExaminationEngine.examine_record(
                 challenger, response, comparison, evidence, settings.MAX_DEBATE_ROUNDS)
             if (not 1 <= len(turns) <= settings.MAX_DEBATE_ROUNDS or any(

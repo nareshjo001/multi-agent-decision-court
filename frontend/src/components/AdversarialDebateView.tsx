@@ -1,14 +1,16 @@
 import React from 'react';
-import { ArgumentItem, CrossExamTurnItem } from '../types';
+import { ArgumentItem, CrossExamTurnItem, ReviewState } from '../types';
 import { ShieldAlert, ShieldCheck, Swords, Scale, AlertOctagon, CheckCircle2 } from 'lucide-react';
 
 interface AdversarialDebateViewProps {
+  review?: ReviewState;
+  onInspect: (id: string) => void;
   argumentsList: ArgumentItem[];
   crossExaminations: CrossExamTurnItem[];
 }
 
 export const AdversarialDebateView: React.FC<AdversarialDebateViewProps> = ({
-  argumentsList,
+  argumentsList, review, onInspect,
   crossExaminations,
 }) => {
   const prosArgs = argumentsList.filter((a) => a.side === 'PROSECUTION');
@@ -16,7 +18,11 @@ export const AdversarialDebateView: React.FC<AdversarialDebateViewProps> = ({
 
   return (
     <div className="space-y-8">
-      {/* Prosecution vs Defense Side-by-Side Counsel Chamber */}
+      {review?.disputes?.map(d => <div key={d.target_id} className="space-y-2 rounded-xl border border-slate-700 bg-slate-900 p-4">
+        <button className="text-left font-semibold text-indigo-200 underline" onClick={() => onInspect(d.target_id)}>{d.label}</button>
+        <p className="text-sm">{d.concession} · {d.stop}</p>
+        {d.uncertainty && <p className="text-sm text-amber-200">{d.uncertainty}</p>}
+      </div>)}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Prosecution Side */}
         <div className="bg-red-950/20 border border-red-500/30 rounded-2xl p-6 space-y-4">
@@ -39,7 +45,7 @@ export const AdversarialDebateView: React.FC<AdversarialDebateViewProps> = ({
                   <div className="flex items-center justify-between">
                     <h4 className="text-sm font-semibold text-red-200">{arg.title}</h4>
                     <span className="text-[10px] font-mono text-red-400 bg-red-500/10 px-2 py-0.5 rounded border border-red-500/20">
-                      Severity: {(arg.severity_or_strength * 100).toFixed(0)}%
+                      {arg.target_claim_id && <button className="underline" onClick={() => onInspect(arg.target_claim_id!)}>View target</button>}
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 leading-relaxed font-sans">{arg.statement}</p>
@@ -70,7 +76,7 @@ export const AdversarialDebateView: React.FC<AdversarialDebateViewProps> = ({
                   <div className="flex items-center justify-between">
                     <h4 className="text-sm font-semibold text-emerald-200">{arg.title}</h4>
                     <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                      Strength: {(arg.severity_or_strength * 100).toFixed(0)}%
+                      {arg.target_claim_id && <button className="underline" onClick={() => onInspect(arg.target_claim_id!)}>View target</button>}
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 leading-relaxed font-sans">{arg.statement}</p>
@@ -108,7 +114,7 @@ export const AdversarialDebateView: React.FC<AdversarialDebateViewProps> = ({
                       Round {turn.round_number}
                     </span>
                     <span className="text-xs text-slate-400 font-mono">
-                      Target: <code className="text-amber-400">{turn.target_claim_id}</code>
+                      <button className="break-all text-amber-200 underline" onClick={() => onInspect(turn.target_claim_id)}>Inspect target · {turn.target_claim_id}</button>
                     </span>
                   </div>
                   <span

@@ -1,7 +1,7 @@
 import React from 'react';
 import { ReviewState } from '../types';
 
-export function ReviewTrace({ review }: { review: ReviewState }) {
+export function ReviewTrace({ review, onInspect }: { review: ReviewState; onInspect?: (id: string) => void }) {
   return <section className="space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">Evidence and requirements</h3>
@@ -51,6 +51,7 @@ export function ReviewTrace({ review }: { review: ReviewState }) {
           <span className={color}>{row.status}{row.conflict && ' · conflicting readings'}</span>
         </div>
         <h4 className="break-words font-medium">{row.label}</h4>
+        {onInspect && <button className="text-sm text-indigo-300 underline" onClick={() => onInspect(row.target_id)}>Inspect in graph</button>}
         {row.gaps.map((gap, i) => <p key={i} className="text-sm text-amber-200">{gap}</p>)}
         {row.citations.map((ref, i) => <details key={i} className="rounded-lg bg-slate-900 px-3 py-2 text-sm">
           <summary className="cursor-pointer break-words">

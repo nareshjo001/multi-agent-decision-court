@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 
 class CourtEvent(BaseModel):
+    sequence: int = 0
     run_id: Optional[str] = None
     event_id: str = Field(default_factory=lambda: generate_id("EVT"))
     case_id: str

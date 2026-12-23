@@ -1,193 +1,105 @@
-import React, { useState } from 'react';
-import { GraphData, GraphNode, GraphEdge } from '../types';
-import { Network, ZoomIn, ZoomOut, Filter, Info, ShieldCheck, AlertTriangle, Layers } from 'lucide-react';
+import React, {useState} from 'react';
+import {ArrowDown, Network} from 'lucide-react';
+import {GraphData, ReviewState} from '../types';
 
-interface DecisionGraphViewerProps {
-  graph: GraphData;
-}
+type Props = {
+  graph: GraphData; review?: ReviewState; selected: string;
+  onSelect: (key: string) => void; onEvidence: (key: string, line?: number) => void;
+  onEdit?: (key: string) => void; onVerdict: () => void;
+};
+const link = 'text-left text-sm text-indigo-200 underline underline-offset-4 hover:text-white';
 
-export const DecisionGraphViewer: React.FC<DecisionGraphViewerProps> = ({ graph }) => {
-  const [selectedType, setSelectedType] = useState<string>('ALL');
-  const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
-
-  const nodeTypes = ['ALL', ...new Set(graph.nodes.map(n => n.node_type))];
-
-  const filteredNodes = selectedType === 'ALL'
-    ? graph.nodes
-    : graph.nodes.filter((n) => n.node_type === selectedType);
-
-  const getNodeColor = (type: string) => {
-    switch (type) {
-      case 'DECISION':
-      case 'CASE':
-        return 'bg-purple-500/20 border-purple-500 text-purple-300';
-      case 'CLAIM':
-        return 'bg-blue-500/20 border-blue-500 text-blue-300';
-      case 'EVIDENCE':
-        return 'bg-emerald-500/20 border-emerald-500 text-emerald-300';
-      case 'ASSUMPTION':
-        return 'bg-amber-500/20 border-amber-500 text-amber-300';
-      case 'REQUIREMENT':
-      case 'CONSTRAINT':
-        return 'bg-indigo-500/20 border-indigo-500 text-indigo-300';
-      case 'RISK':
-        return 'bg-red-500/20 border-red-500 text-red-300';
-      case 'ALTERNATIVE':
-        return 'bg-teal-500/20 border-teal-300 text-teal-300';
-      default:
-        return 'bg-slate-700/30 border-slate-600 text-slate-300';
-    }
+export function DecisionGraphViewer({graph, review, selected, onSelect, onEvidence, onEdit, onVerdict}: Props) {
+  const [type, filter] = useState('ALL');
+  const [search, setSearch] = useState('');
+  const nodes = new Map(graph.nodes.map(n => [n.id,n]));
+  const types = ['ALL', ...new Set(graph.nodes.map(n => n.node_type))];
+  const visible = graph.nodes.filter(n => (type === 'ALL' || type === n.node_type) &&
+    (n.label + ' ' + n.id).toLowerCase().includes(search.toLowerCase()));
+  const node = nodes.get(selected) || graph.nodes.find(n => n.node_type === 'CLAIM') || graph.nodes[0];
+  if (!node) return <p>No graph nodes saved for this trial.</p>;
+  const edges = graph.edges.filter(e => [e.source,e.target].includes(node.id));
+  const row = review?.checks.find(c => c.target_id === node.id);
+  const selection = review?.selection?.[node.id];
+  const dispute = review?.disputes?.find(d => d.target_id === node.id);
+  const roles = Object.entries(review?.tasks || {}).filter(([,t]) => t.targets.includes(node.id) && t.status !== 'skipped');
+  const limitations = [...row?.gaps || [], ...selection?.flags || [], ...selection?.gaps || []];
+  const select = (id: string) => {
+    onSelect(id);
+    requestAnimationFrame(() => document.getElementById('node-heading')?.focus());
   };
-
-  return (
-    <div className="space-y-4">
-      {/* Controls Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-        <div className="flex items-center gap-2">
-          <Network className="w-5 h-5 text-indigo-400" />
-          <span className="font-semibold text-sm text-white">Decision Justification Graph</span>
-          <span className="text-xs text-slate-500 font-mono">
-            ({graph.nodes.length} nodes, {graph.edges.length} edges)
-          </span>
-        </div>
-
-        {/* Filter Pills */}
-        <div className="flex max-w-full items-center gap-1.5 overflow-x-auto">
-          {nodeTypes.map((type) => (
-            <button
-              key={type}
-              onClick={() => setSelectedType(type)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-mono transition-all ${
-                selectedType === type
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'bg-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {type}
+  const neighbor = (key: string, relation: string, incoming: boolean) => {
+    const other = nodes.get(key);
+    const color = ['VIOLATES','CONTRADICTS'].includes(relation) ? 'text-rose-300' :
+      ['SATISFIES','SUPPORTS'].includes(relation) ? 'text-emerald-300' : 'text-indigo-300';
+    return <button onClick={() => select(key)} className="flex w-full flex-wrap items-center gap-3 rounded-lg border border-slate-700 bg-slate-950 p-3 text-left hover:border-indigo-400">
+      <span className={'flex items-center gap-2 text-xs ' + color}>
+        <ArrowDown size={14} className={incoming ? 'rotate-180' : ''} aria-label={incoming ? 'Incoming' : 'Outgoing'}/>
+        <span>{relation}</span></span>
+      <span className="min-w-0 flex-1 basis-44 break-words text-sm">{other?.label || key}</span>
+    </button>;
+  };
+  return <section className="space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="flex items-center gap-2 font-semibold"><Network size={18}/>Decision graph · {graph.nodes.length} nodes · {graph.edges.length} links</h2>
+      {review?.label && <button className={link} onClick={onVerdict}>Back to recommendation</button>}
+    </div>
+    <div className="flex flex-wrap gap-2">{types.map(t => <button key={t} aria-pressed={t === type}
+      className="rounded-lg bg-slate-800 px-3 py-2 text-xs aria-pressed:bg-indigo-600" onClick={() => filter(t)}>{t}</button>)}</div>
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <div className="min-w-0 rounded-xl border border-slate-800 p-3">
+        <input type="search" aria-label="Filter nodes" placeholder="Find a node or ID" value={search}
+          onChange={e => setSearch(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 text-sm"/>
+        <ul aria-label="Graph nodes" className="mt-2 max-h-72 space-y-2 overflow-y-auto p-1 lg:max-h-[34rem]">
+          {visible.map(n => <li key={n.id}>
+            <button aria-pressed={n.id === node.id} onClick={() => select(n.id)}
+              className="w-full rounded-lg border border-slate-800 bg-slate-900 p-3 text-left hover:border-indigo-400 aria-pressed:border-indigo-400 aria-pressed:bg-indigo-950">
+              <span className="block truncate font-mono text-xs text-indigo-300">{n.node_type} · {n.id}</span>
+              <span className="mt-1 line-clamp-2 break-words text-sm">{n.label}</span>
+              {n.properties.status && <span className="text-xs text-slate-400">{n.properties.status}</span>}
             </button>
-          ))}
-        </div>
+          </li>)}
+        </ul>
+        {!visible.length && <p className="p-3 text-sm">No matching nodes.</p>}
       </div>
-
-      {/* Main Graph Grid / Canvas */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Nodes Board */}
-        <div className="lg:col-span-2 bg-slate-950/60 border border-slate-800 rounded-2xl p-6 min-h-[480px]">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {filteredNodes.length === 0 ? (
-              <div className="col-span-2 text-center text-slate-500 py-12">
-                No graph nodes matching selected filter.
-              </div>
-            ) : (
-              filteredNodes.map((node) => {
-                const isSelected = selectedNode?.id === node.id;
-                const relatedEdges = graph.edges.filter(
-                  (e) => e.source === node.id || e.target === node.id
-                );
-
-                return (
-                  <button type="button"
-                    key={node.id}
-                    onClick={() => setSelectedNode(node)}
-                    className={`p-4 rounded-xl border cursor-pointer transition-all ${getNodeColor(
-                      node.node_type
-                    )} ${
-                      isSelected
-                        ? 'ring-2 ring-indigo-400 scale-[1.02] shadow-lg shadow-indigo-500/20'
-                        : 'hover:border-slate-600 hover:bg-slate-900/60'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-black/40 border border-current/20">
-                        {node.node_type}
-                      </span>
-                      <span title={node.id} className="max-w-32 truncate text-xs font-mono text-slate-400">
-                        {node.id}
-                      </span>
-                    </div>
-                    <div className="text-sm font-medium text-slate-200 line-clamp-2">
-                      {node.label}
-                    </div>
-
-                    <div className="mt-3 pt-2 border-t border-white/5 flex items-center justify-between text-[11px] font-mono text-slate-400">
-                      <span>{relatedEdges.length} connections</span>
-                      <span>{node.properties.status || node.properties.label || (node.confidence == null ? '' : 'Conf: ' + (node.confidence * 100).toFixed(0) + '%')}</span>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </div>
+      <div className="min-w-0 space-y-4 break-words rounded-xl border border-slate-700 bg-slate-900 p-5 text-sm">
+        <div className="rounded-lg border border-indigo-400/50 bg-indigo-500/10 p-4">
+          <p className="break-all font-mono text-xs text-indigo-200">{node.node_type} · {node.id}</p>
+          <h3 id="node-heading" tabIndex={-1} className="my-2 text-lg font-semibold">{node.label}</h3>
+          {row && <p>{row.status} · {review?.label || 'Review incomplete'}</p>}
+          {review?.reason && <p className="mt-2 text-slate-300">{review.reason}</p>}
+          {node.node_type === 'EVIDENCE' && <button className={link} onClick={() => onEvidence(node.id)}>Open excerpt</button>}
         </div>
-
-        {/* Node Inspector & Relationship Explorer */}
-        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5">
-          <div className="flex items-center gap-2 pb-3 border-b border-slate-800 mb-4">
-            <Info className="w-4 h-4 text-indigo-400" />
-            <h3 className="text-xs font-mono uppercase text-slate-300">Node Inspector & Provenance</h3>
-          </div>
-
-          {selectedNode ? (
-            <div className="space-y-4">
-              <div>
-                <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                  {selectedNode.node_type}
-                </span>
-                <h4 className="text-base font-semibold text-white mt-2">
-                  {selectedNode.label}
-                </h4>
-                <p className="text-xs font-mono text-slate-400 mt-1">
-                  Node Identifier: <code className="break-all text-indigo-400">{selectedNode.id}</code>
-                </p>
-              </div>
-
-              {/* Edge Relationships */}
-              <div>
-                <h5 className="text-xs font-mono uppercase text-slate-400 mb-2">
-                  Justification Relationships
-                </h5>
-                <div className="space-y-2">
-                  {graph.edges
-                    .filter((e) => e.source === selectedNode.id || e.target === selectedNode.id)
-                    .map((edge, idx) => (
-                      <div
-                        key={idx}
-                        className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-mono flex flex-wrap gap-1 items-center justify-between"
-                      >
-                        <span className="text-slate-400">
-                          {edge.source === selectedNode.id ? 'Outgoing' : 'Incoming'}
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-400 font-bold">
-                          {edge.relation}
-                        </span>
-                        <button type="button" className="text-left text-slate-300 underline break-all"
-                          onClick={() => setSelectedNode(graph.nodes.find(n => n.id ===
-                            (edge.source === selectedNode.id ? edge.target : edge.source)) ?? null)}>
-                          {edge.source === selectedNode.id ? edge.target : edge.source}
-                        </button>
-                      </div>
-                    ))}
-                </div>
-              </div>
-
-              {/* Properties */}
-              {Object.keys(selectedNode.properties).length > 0 && (
-                <div>
-                  <h5 className="text-xs font-mono uppercase text-slate-400 mb-2">Properties</h5>
-                  <pre className="text-[11px] font-mono bg-slate-950 p-3 rounded-lg border border-slate-800 text-slate-300 overflow-x-auto">
-                    {JSON.stringify(selectedNode.properties, null, 2)}
-                  </pre>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="h-64 flex flex-col items-center justify-center text-slate-500 text-center p-4">
-              <Layers className="w-8 h-8 mb-2 opacity-30" />
-              Click any node in the graph to inspect its semantic dependencies, edge weights, and provenance.
-            </div>
-          )}
-        </div>
+        {row && <div className="space-y-3">
+          <h4 className="font-semibold">Evidence and coverage</h4>
+          {!row.citations.length && <p className="text-amber-200">No verified reading for this target.</p>}
+          {row.citations.map((ref,i) => <div key={i} className="rounded-lg bg-slate-950 p-3">
+            <p className={['CONTRADICTS','VIOLATES'].includes(ref.relation) ? 'text-rose-300' : 'text-emerald-300'}>{ref.relation} · {ref.reason}</p>
+            <blockquote className="my-2 border-l-2 border-indigo-400 pl-3">{ref.quote}</blockquote>
+            <button className={link} onClick={() => onEvidence(ref.evidence_id, Number(ref.location.quote_line))}>
+              Open {ref.location.path || ref.evidence_id} · line {ref.location.quote_line}</button>
+          </div>)}
+          {limitations.map((l,i) => <p key={i} className="text-amber-200">{l}</p>)}
+          {dispute && <p className="rounded-lg border border-amber-300/30 p-3 text-amber-200">Dispute · {dispute.uncertainty || dispute.concession} · {dispute.stop}</p>}
+          {!!roles.length && <p className="text-slate-300">Reviewers · {roles.map(([r]) => r.replace(/_/g,' ')).join(', ')}</p>}
+          <details><summary className="cursor-pointer text-indigo-200">Agent inputs · {selection?.included?.length || 0} passages · {selection?.excluded?.length || 0} excluded</summary>
+            {selection?.included?.map((s,i) => <button key={i} onClick={() => onEvidence(s.evidence_id,s.line_start)}
+              className={'mt-2 block ' + link}>{s.path} · {s.line_start}–{s.line_end} · {s.path_taken}</button>)}
+            {selection?.excluded?.map((s,i) => <p key={i}>{s.path} · {s.reason}</p>)}
+          </details>
+          {onEdit && <button className={link} onClick={() => onEdit(node.id)}>Correct inputs or source links in a new version</button>}
+        </div>}
+        {row?.kind === 'claim' && !!selection?.hard_ids?.length && <>
+          <h4 className="font-semibold">Hard requirements in scope</h4>
+          {selection.hard_ids.map(k => <div key={k}>{neighbor(k,'REQUIRES',false)}</div>)}
+        </>}
+        <h4 className="font-semibold">Connected nodes · {edges.length}</h4>
+        <ul className="ml-2 border-l border-slate-600">{edges.map((e,i) => {
+          const incoming = e.target === node.id;
+          return <li className="flex items-center pb-2" key={i}><span className="w-4 border-t border-slate-600"/>
+            {neighbor(incoming ? e.source : e.target,e.relation,incoming)}</li>;
+        })}</ul>
       </div>
     </div>
-  );
-};
+  </section>;
+}

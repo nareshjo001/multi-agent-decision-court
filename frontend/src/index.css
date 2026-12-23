@@ -2,6 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
+:focus-visible:not(div[tabindex="-1"]) {
+  outline: 2px solid #a5b4fc !important;
+  outline-offset: 3px;
+  scroll-margin-block: 10rem;
+}
+button:disabled { cursor: not-allowed; }
+
+
 body {
   margin: 0;
   font-family: 'Inter', sans-serif;

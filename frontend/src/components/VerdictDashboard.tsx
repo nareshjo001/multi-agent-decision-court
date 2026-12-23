@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { VerdictData, VerdictStatus } from '../types';
+import {actionStyle, inputStyle} from './DraftFields';
+import { VerdictData, VerdictStatus, Trial } from '../types';
 import {
   Gavel,
   ShieldCheck,
@@ -25,22 +26,26 @@ const historical: Record<string, string> = {
 
 interface VerdictDashboardProps {
   record?: string;
+  trial?: Trial;
+  canReview?: boolean;
+  onInspect?: (id: string) => void;
   caseId: string;
   verdict: VerdictData | null;
   onReviewSubmitted: () => void;
 }
 
 export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
-  caseId,
+  caseId, trial, canReview, onInspect,
   record,
   verdict,
   onReviewSubmitted,
 }) => {
-  const [reviewAction, setReviewAction] = useState<'ACCEPT' | 'MODIFY' | 'REJECT'>('ACCEPT');
+  const [reviewAction, setReviewAction] = useState<'' | 'ACCEPT' | 'MODIFY' | 'REJECT'>('');
   const [reviewNotes, setReviewNotes] = useState('');
   const [overrideReason, setOverrideReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [reviewSuccess, setReviewSuccess] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const override = reviewAction === 'MODIFY' || reviewAction === 'REJECT';
 
   if (!verdict) {
     return (
@@ -86,27 +91,19 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
 
   const handleReview = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!verdict) return;
-    if (!reviewNotes.trim()) {
-      alert('Please provide review rationale notes.');
-      return;
-    }
-
+    if (!verdict || !trial || !canReview || !reviewAction || !reviewNotes.trim() ||
+        (override && !overrideReason.trim())) return;
+    setSubmitting(true);
+    setError('');
     try {
-      setSubmitting(true);
       await apiClient.submitReview(caseId, {
-        verdict_id: verdict.verdict_id,
-        action: reviewAction,
-        notes: reviewNotes,
-        override_reason: overrideReason || undefined,
+        run_id: trial.run_id, version: trial.version, verdict_id: verdict.verdict_id,
+        action: reviewAction, notes: reviewNotes, override_reason: override ? overrideReason : undefined,
       });
-      setReviewSuccess(`Human decision review recorded: ${reviewAction}`);
       onReviewSubmitted();
-    } catch (err: any) {
-      alert(`Review submission failed: ${err.message}`);
-    } finally {
-      setSubmitting(false);
-    }
+    } catch {
+      setError('Could not record the decision. Reload the current trial and check whether it has changed.');
+    } finally { setSubmitting(false); }
   };
 
   return (
@@ -131,7 +128,15 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
           </div>}
         </div>
       </div>
-      {verdict.review && <ReviewTrace review={verdict.review}/>}
+      {error && <p role="alert" className="text-amber-200">{error}</p>}
+      {trial && <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+        <span className="break-all text-slate-300">Reviewed · {trial.finished_at && new Date(trial.finished_at + 'Z').toLocaleString()} · v{trial.version} · {trial.run_id}</span>
+        <button className={actionStyle} onClick={() => {
+          setError('');
+          apiClient.download(caseId,trial.run_id,trial.version).catch(() => setError('Download failed. Try again.'));
+        }}>Download Markdown ADR</button>
+      </div>}
+      {verdict.review && <ReviewTrace review={verdict.review} onInspect={onInspect}/>}
       {record && <details className="rounded-xl border border-indigo-400/30 bg-slate-900 p-5">
         <summary className="cursor-pointer font-semibold text-indigo-200">
           {verdict.review ? 'Draft Architecture Decision Record' : 'Original saved report'}
@@ -213,84 +218,42 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
         </div>
       </div>
 
-      {/* Human-in-the-Loop Review Box (Module 36) */}
-      <div className="bg-gradient-to-br from-slate-900 to-indigo-950/40 border border-indigo-500/30 rounded-2xl p-6 space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-          <div className="flex items-center gap-2">
-            <FileCheck className="w-5 h-5 text-indigo-400" />
-            <h3 className="text-base font-bold text-white">Human-in-the-Loop Judicial Review</h3>
-          </div>
-          <span className="text-xs font-mono text-indigo-400 bg-indigo-500/10 px-2.5 py-0.5 rounded-full border border-indigo-500/20">
-            Module 36 Governance
-          </span>
+      {!!verdict.review?.options?.length && <section className="space-y-3">
+        <h3 className="text-lg font-semibold">Options considered</h3>
+        <div className="grid gap-3 md:grid-cols-3">
+          {verdict.review.options.map(o => <div key={o.option} className="space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-4 text-sm">
+            <p className="text-xs uppercase text-indigo-300">{o.option}</p><h4 className="font-semibold">{o.title}</h4>
+            <p>{o.cost.join(' ')}</p><p className="text-amber-200">{o.unmet.join(' · ')}</p>
+            <p className="text-slate-300">{o.failure} {o.test}</p>
+          </div>)}
         </div>
-
-        {reviewSuccess ? (
-          <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-sm font-mono flex items-center gap-2">
-            <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-            {reviewSuccess}
-          </div>
-        ) : (
-          <form onSubmit={handleReview} className="space-y-4">
-            <div className="flex items-center gap-3">
-              {(['ACCEPT', 'MODIFY', 'REJECT'] as const).map((action) => (
-                <button
-                  type="button"
-                  key={action}
-                  onClick={() => setReviewAction(action)}
-                  className={`px-4 py-2 rounded-xl text-xs font-mono font-bold transition-all ${
-                    reviewAction === action
-                      ? action === 'ACCEPT'
-                        ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-500/20'
-                        : action === 'MODIFY'
-                        ? 'bg-amber-600 text-white shadow-lg shadow-amber-500/20'
-                        : 'bg-red-600 text-white shadow-lg shadow-red-500/20'
-                      : 'bg-slate-800 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {action} VERDICT
-                </button>
-              ))}
-            </div>
-
-            <div>
-              <label className="block text-xs font-mono text-slate-400 mb-1">
-                Reviewer Evaluation Notes:
-              </label>
-              <textarea
-                value={reviewNotes}
-                onChange={(e) => setReviewNotes(e.target.value)}
-                placeholder="Enter executive sign-off reasoning or decision modifications..."
-                rows={3}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500"
-              />
-            </div>
-
-            {reviewAction !== 'ACCEPT' && (
-              <div>
-                <label className="block text-xs font-mono text-amber-400 mb-1">
-                  Human Override Justification:
-                </label>
-                <input
-                  type="text"
-                  value={overrideReason}
-                  onChange={(e) => setOverrideReason(e.target.value)}
-                  placeholder="Explain why the AI Court recommendations were modified or overridden..."
-                  className="w-full bg-slate-950 border border-amber-500/30 rounded-xl p-3 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-amber-500"
-                />
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs font-mono transition-colors disabled:opacity-50"
-            >
-              {submitting ? 'Submitting...' : 'Record Human Sign-Off & Close Case'}
-            </button>
-          </form>
-        )}
-      </div>
+      </section>}
+      {!!verdict.unresolved_questions?.length && <section className="rounded-xl border border-amber-400/30 p-5">
+        <h3 className="mb-2 font-semibold text-amber-200">Open questions</h3>
+        {verdict.unresolved_questions.map((text,i) => <p className="mb-2 text-sm" key={i}>{text}</p>)}
+        {verdict.review?.disputes?.filter(d => d.uncertainty).map(d =>
+          <button className="mr-4 text-indigo-200 underline" key={d.target_id} onClick={() => onInspect?.(d.target_id)}>Inspect {d.label}</button>)}
+      </section>}
+      {trial && <section className="space-y-4 rounded-2xl border border-indigo-400/30 bg-slate-900 p-5">
+        <h3 className="font-semibold">Human decision · Simulated local reviewer</h3>
+        {trial.human_review ? <>
+          <p className="text-indigo-200">{trial.human_review.action} · {trial.human_review.meaning}</p>
+          <p className="break-words">{trial.human_review.notes}</p>
+          {trial.human_review.override_reason && <p className="break-words">Reason · {trial.human_review.override_reason}</p>}
+          <p className="text-sm text-slate-300">{trial.human_review.reviewer_id} · {new Date(trial.human_review.reviewed_at).toLocaleString()}</p>
+        </> : canReview ? <form className="space-y-4" onSubmit={handleReview}>
+          <p className="text-sm text-slate-300">Recorded as local-demo. Modifying or rejecting the recommendation requires a reason. Change engineering inputs through a new draft.</p>
+          {verdict.verdict === 'INSUFFICIENT_EVIDENCE' && <p className="text-amber-200">Accepting acknowledges missing evidence. Technical approval remains unavailable.</p>}
+          <fieldset className="flex flex-wrap gap-4"><legend className="mb-2 text-sm">Choose a decision</legend>
+            {(['ACCEPT','MODIFY','REJECT'] as const).map(action => <label key={action} className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-600 px-4 py-2 text-sm">
+              <input type="radio" name="action" required value={action} checked={action === reviewAction} onChange={() => setReviewAction(action)}/>{action}
+            </label>)}
+          </fieldset>
+          <label className="block text-sm">Review notes<textarea required className={inputStyle} value={reviewNotes} onChange={e => setReviewNotes(e.target.value)}/></label>
+          {override && <label className="block text-sm">Override reason<textarea required className={inputStyle} value={overrideReason} onChange={e => setOverrideReason(e.target.value)}/></label>}
+          <button className={actionStyle} disabled={submitting || !reviewAction || !reviewNotes.trim() || (override && !overrideReason.trim())}>Record decision</button>
+        </form> : <p>No human decision recorded for this run. Only the latest completed run can be reviewed.</p>}
+      </section>}
     </div>
   );
 };

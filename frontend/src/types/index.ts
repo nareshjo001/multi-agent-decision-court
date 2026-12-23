@@ -191,6 +191,11 @@ interface SelectedPassage {
 }
 
 export interface ReviewState {
+  tasks?: Record<string, {status: string; reason: string; effect: string; targets: string[]; required: boolean}>;
+  disputes?: {target_id: string; label: string; uncertainty?: string; concession: string; stop: string}[];
+  options?: {option: string; title: string; cost: string[]; unmet: string[]; test: string; failure: string}[];
+  label?: string;
+  reason?: string;
   selection?: Record<string, {
     target_id: string;
     role?: string;
@@ -261,6 +266,7 @@ export interface VerdictData {
 }
 
 export interface CourtEvent {
+  sequence: number;
   run_id?: string;
   event_id: string;
   case_id: string;
@@ -287,3 +293,26 @@ export interface SensitivityData {
   scenarios: WhatIfScenario[];
   robustness_score: number;
 }
+
+export type Portfolio = {
+  items: (Pick<CaseResponse, 'case_id' | 'version' | 'title' | 'problem' | 'proposed_decision' | 'state'> & {updated_at: string})[];
+  counts: Record<string, number>;
+  total: number;
+};
+export type RunSummary = {
+  run_id: string; case_id: string; version: number; status: string; cause?: string;
+  started_at: string; finished_at?: string; verdict_id?: string;
+};
+export type HumanDecision = {
+  action: string; notes: string; override_reason?: string; meaning: string;
+  reviewer_id: string; reviewed_at: string; run_id: string;
+};
+export type Trial = RunSummary & {
+  input: DecisionCaseData; human_review?: HumanDecision; record?: string;
+  snapshot: {
+    events?: CourtEvent[]; graph_data?: GraphData; verdict?: VerdictData; review?: ReviewState;
+    arguments?: ArgumentItem[]; cross_examinations?: CrossExamTurnItem[];
+  };
+};
+export type AuditEntry = {id: number; event_type: string; timestamp: string; actor: string;
+  details: Record<string, string | number | string[]>};

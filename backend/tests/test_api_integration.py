@@ -74,7 +74,7 @@ async def test_full_api_workflow():
 
         # 7. Submit Human Review
         review_payload = {
-            "reviewer_id": "cdo_reviewer",
+            "run_id": court_data["run_id"],
             "action": "ACCEPT",
             "notes": "Decision validated by court proceedings and accepted for phased pilot.",
         }

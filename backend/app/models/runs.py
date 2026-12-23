@@ -40,12 +40,24 @@ def audit(run, event, **details):
                       details=json.dumps(dict(run_id=run.run_id, version=run.version, **details)))
 
 
+def audit_checks(db, run, review):
+    for check in review.get("checks", []):
+        db.add(audit(run, "TARGET_CHECKED", target_id=check["target_id"], status=check["status"]))
+    for dispute in review.get("disputes", []):
+        db.add(audit(run, "DISPUTE_EXAMINED", target_id=dispute["target_id"],
+                     rounds=dispute["rounds"], status=dispute["reconciliation"]["status"]))
+    for call in review.get("calls", []):
+        if call.get("attempt", 1) > 1:
+            db.add(audit(run, "MODEL_RETRY", role=call["role"], attempt=call["attempt"]))
+
+
 async def claim(db: AsyncSession, case_id: str, key: str | None):
     async with _claim_lock:
         case = await require_case(db, case_id)
         if case.state == "ANALYZING":
             raise HTTPException(409, "A trial is already active.")
         require_scope(DecisionCase.model_validate_json(case.data_json))
+        prior = await db.scalar(runs(case_id).with_only_columns(CourtRunDB.run_id).limit(1))
         run = CourtRunDB(
             case_id=case_id, version=case.version, owner_id=LOCAL_OWNER,
             run_id=generate_id("RUN"), request_key=key, status="RUNNING",
@@ -63,6 +75,8 @@ async def claim(db: AsyncSession, case_id: str, key: str | None):
         if not changed.rowcount:
             raise HTTPException(409, "Case changed or trial already active.")
         db.add_all([run, audit(run, "TRIAL_STARTED")])
+        if prior:
+            db.add(audit(run, "TRIAL_REPEATED", prior_run_id=prior))
         try:
             await db.commit()
         except IntegrityError as exc:
@@ -86,6 +100,7 @@ async def complete(db, run, result):
     run.finished_at = datetime.now(timezone.utc)
     run.snapshot_json = result.model_dump_json()
     await db.execute(update(CaseDB).where(CaseDB.case_id == run.case_id).values(state="VERDICT_READY"))
+    audit_checks(db, run, verdict.review or {})
     db.add(audit(run, "VERDICT_DELIVERED", verdict_id=run.verdict_id, verdict=verdict.verdict.value,
                  confidence=verdict.confidence, duration=result.duration_seconds))
     await db.commit()
@@ -97,6 +112,7 @@ async def stop(db, run, status, cause, snapshot):
     run.status = status
     run.finished_at = datetime.now(timezone.utc)
     run.cause = cause
+    audit_checks(db, run, snapshot.get("review") or {})
     run.snapshot_json = json.dumps(snapshot)
     await db.execute(update(CaseDB).where(CaseDB.case_id == run.case_id).values(state=status))
     db.add(audit(run, "TRIAL_" + status, cause=cause))
@@ -111,8 +127,16 @@ async def recover_abandoned():
             CourtRunDB.status == "RUNNING",
         ))
         for run in abandoned.all():
-            await stop(db, run, "FAILED", "Worker restarted during the trial.",
-                       json.loads(run.snapshot_json))
+            from app.orchestration.court_orchestrator import CourtEvent
+            snapshot = json.loads(run.snapshot_json)
+            events = snapshot.setdefault("events", [])
+            last = events[-1].get("data", {}).get("roles", {}) if events else {}
+            roles = {k: {"running": "failed", "planned": "blocked"}.get(v, v) for k, v in last.items()}
+            cause = "Worker restarted during the trial."
+            events.append(CourtEvent(case_id=run.case_id, run_id=run.run_id, phase="FAILED",
+                                     sequence=len(events) + 1, message=cause,
+                                     data={"roles": roles}).model_dump(mode="json"))
+            await stop(db, run, "FAILED", cause, snapshot)
         # Older builds could leave a case analyzing without any attempt row.
         for case in (await db.scalars(local_cases().where(CaseDB.state == "ANALYZING"))).all():
             case.state = "FAILED"

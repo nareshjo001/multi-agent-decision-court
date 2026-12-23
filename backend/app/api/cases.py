@@ -1,9 +1,9 @@
 """Versioned local intake and explicit evidence selection."""
 import json
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -70,9 +70,19 @@ async def create_case(req: Submission, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("")
-async def list_cases(db: AsyncSession = Depends(get_db)):
-    rows = await db.scalars(local_cases().order_by(CaseDB.created_at.desc()))
-    return [response(row) for row in rows]
+async def list_cases(offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
+                     summary: bool = False, db: AsyncSession = Depends(get_db)):
+    query = local_cases().order_by(CaseDB.updated_at.desc(), CaseDB.case_id)
+    if not summary:
+        # Preserve the original detailed response for existing clients.
+        return [response(row) for row in await db.scalars(query)]
+    columns = (CaseDB.case_id, CaseDB.title, CaseDB.problem, CaseDB.proposed_decision, CaseDB.state,
+               CaseDB.version, CaseDB.updated_at)
+    page = await db.execute(query.with_only_columns(*columns).limit(limit).offset(offset))
+    totals = await db.execute(local_cases().with_only_columns(
+        CaseDB.state, func.count(CaseDB.case_id)).group_by(CaseDB.state))
+    counts = dict(totals.all())
+    return {"items": page.mappings().all(), "counts": counts, "total": sum(counts.values())}
 
 
 @router.get("/{case_id}")
@@ -98,6 +108,7 @@ async def confirm_draft(case_id: str, req: Confirmation, db: AsyncSession = Depe
         raise HTTPException(409, "Draft or provider changed. Refresh before confirming.")
     if scope["mode"] == "LIVE" and not req.allow_live:
         raise HTTPException(409, "Explicit permission for live processing is required.")
+    original_links = {(c.claim_id, eid) for c in case.claims for eid in c.source_evidence_ids}
     try:
         confirm(case, req)
     except Rejected as exc:
@@ -107,6 +118,11 @@ async def confirm_draft(case_id: str, req: Confirmation, db: AsyncSession = Depe
     case.exclusions = sorted({json.loads(d)["reason"] for d in rejected})
     case.exclusions.extend(f"{e.evidence_id} withheld by reviewer" for e in case.evidence
                            if e.evidence_id not in case.included_evidence_ids)
+    new_links = {(c.claim_id, eid) for c in case.claims for eid in c.source_evidence_ids}
+    for target, eid in sorted(original_links ^ new_links):
+        event = "LINK_ADDED" if (target, eid) in new_links else "LINK_REMOVED"
+        db.add(AuditLogDB(case_id=case_id, actor=LOCAL_OWNER, event_type=event,
+                          details=json.dumps(dict(version=case.version + 1, target_id=target, evidence_id=eid))))
     await save(db, case, "DRAFT_CONFIRMED", scope=scope, included=case.included_evidence_ids,
                exclusions=case.exclusions)
     return response(await require_case(db, case_id))
