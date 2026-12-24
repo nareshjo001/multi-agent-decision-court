@@ -133,12 +133,25 @@ class GraphReview:
             reason = " ".join(facts + check.gaps)
             row = dict(check.model_dump(mode="json"), label=label, status=status, hard=hard,
                        kind="claim" if claims else "requirement", conflict=conflict, reason=reason)
+            # Scope lines explain uncertainty. Never count them as observations or proof.
+            excluded = any(n.get("purpose") == "excluded" and n["option"] == "Proposal"
+                           and n["location"].get("workload") != self.case.workload for n in check.context)
+            for note in self.selection.get(key, {}).get("scope_context", []):
+                if note["purpose"] == "sample" and not excluded:
+                    continue
+                if note.get("assumption_id") and not any(
+                        a["assumption_id"] == note["assumption_id"] and a["blocking"] for a in self.obligations):
+                    continue
+                if note not in row["context"]:
+                    row["context"].append(note)
             self.rows.append(row)
             self.graph.record(key, status, reason, conflict=conflict)
             finding_id = f"F-{self.run_id}-{key}"
             self.graph.add_node(finding_id, reason, NodeType.FINDING, {"status": status})
             self.graph.add_edge(finding_id, key, EdgeType.INFORMS)
-            for note in check.context:
+            for note in row["context"]:
+                if note.get("assumption_id"):
+                    self.graph.add_edge(finding_id, note["assumption_id"], EdgeType.DEPENDS_ON)
                 self.graph.add_edge(finding_id, note["evidence_id"], EdgeType.DERIVED_FROM, properties=note)
             for ref in check.citations:
                 attrs = ref.model_dump(mode="json")
@@ -163,8 +176,9 @@ class GraphReview:
             raise ValueError("Incomplete review cannot be signed off")
         outcome = recommend(self.case, self.rows, self.obligations)
         if self.court:
-            from app.orchestration.options import apply_tradeoffs
+            from app.orchestration.options import apply_tradeoffs, explain_local
             apply_tradeoffs(self, outcome)
+            explain_local(self, outcome)
         verdict.review = {**self.state(), **outcome, "proposed_verdict": verdict.verdict.value}
         verdict.verdict = VerdictStatus(outcome["outcome"])
         verdict.summary_verdict_rationale = outcome["reason"]
@@ -387,7 +401,7 @@ def recommend(case, rows, obligations=None):
         if missing:
             reason += " The proposal still needs comparable measurements."
         action = "Reproduce the comparison for " + simpler + " on the target workload."
-        reversal = "Favor the proposal if the simpler option misses a required target or introduces a decisive disadvantage."
+        reversal = "Reopen the comparison if the simpler option misses a target or loses its effort advantage."
     elif not benefit:
         status, label, justification = "INSUFFICIENT_EVIDENCE", "Insufficient evidence", "INSUFFICIENT"
         reason = "No comparable baseline shows that the change is needed."

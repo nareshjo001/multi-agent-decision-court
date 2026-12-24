@@ -261,7 +261,8 @@ export interface ReviewState {
     hard: boolean;
     status: string;
     conflict: boolean;
-    context?: {line: number; quote: string; evidence_id: string}[];
+    context?: {line: number; quote: string; evidence_id: string; snapshot?: string;
+      option?: string | null; purpose?: string; reason?: string}[];
     gaps: string[];
     citations: {
       option?: string;

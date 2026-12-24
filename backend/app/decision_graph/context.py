@@ -3,6 +3,7 @@ import json
 
 from app.config import settings
 from app.decision_graph.checks import LIMIT, observation, quantity, structure_only, contextual, normalize_limit
+from app.decision_graph.scope import sampling_context
 from app.evidence.doc_ingestion import DocumentChunk
 from app.rag.retrieval import BM25Retriever
 
@@ -97,6 +98,7 @@ class ContextSelector:
             record["gaps"].append(f"{key} has a disconnected mandatory requirement. Check graph links.")
         candidates = []
         qualified_sources = set()
+        scope_lines = []
         seen = set()
         for eid, item in self.sources.items():
             m = item.metadata
@@ -107,6 +109,10 @@ class ContextSelector:
             lines = item.content.splitlines()
             exact = [i for i, line in enumerate(lines) if metric and metric_of(line) == metric]
             qualifiers = [i for i, line in enumerate(lines) if not keyword_only and contextual(line, metric)]
+            if claim and not keyword_only and not metric_only:
+                scoped = sampling_context(self.case, target, item, metric)
+                qualifiers.extend(scoped)
+                scope_lines.extend(scoped.values())
             if qualifiers:
                 qualified_sources.add(m.get("source_id"))
                 exact = sorted(set(exact + qualifiers))
@@ -171,6 +177,9 @@ class ContextSelector:
             for k in differences:
                 if m.get(k):
                     differences[k].add(str(m[k]).casefold())
+        if scope_lines:
+            selected = {(e.evidence_id, e.metadata.get("line_start")) for e in pool}
+            record["scope_context"] = [n for n in scope_lines if (n["evidence_id"], n["line"]) in selected]
         record["flags"] = [f"Different {k.replace('_', ' ')} values. Check comparability."
                            for k, values in differences.items() if len(values) > 1]
         record["evidence_ids"] = list(dict.fromkeys(e.evidence_id for e in pool))

@@ -175,8 +175,8 @@ class ReviewPlan:
         self.add("alternative_generator", self.targets + [a.alt_id for a in case.alternatives],
                  "Compare baseline, least change and proposal using measured effort.", prerequisites)
         self.contested = priorities(review)
-        if self.mode not in {"targeted", "full"}:
-            # Present focused local challenges only when a check is actually contested.
+        if self.mode not in {"verified", "targeted", "full"}:
+            # Focused specialist routes retain their existing trigger and call scope.
             self.contested = [row for row in self.contested if row["conflict"] or row["gaps"]
                               or row["status"] in ("UNSATISFIED", "CONTRADICTED")]
         ids = [r["target_id"] for r in self.contested]

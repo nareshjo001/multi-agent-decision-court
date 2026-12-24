@@ -169,6 +169,12 @@ async function exercise(page) {
   assert.equal((await get(key)).data.target_metric, limit);
   await page.getByLabel('Run history').selectOption(first.run_id);
   await page.getByRole('heading', {name: 'Insufficient evidence'}).waitFor();
+  const excluded = page.getByRole('button', {name: /Excluded reading .*90 ms/}).first();
+  await excluded.click();
+  assert.equal((await page.locator('#focused-source mark').innerText()).trim(), 'p95 latency = 90 ms');
+  await button('Back to selected node').click();
+  await visible('Measured at 50 RPS, required 500 RPS.');
+  console.log('PASS archived excluded measurement opens the exact saved line and graph reason');
   assert.equal(await exportRecord(first), firstText);
   assert.equal(await exportRecord(second), secondText);
   assert.equal((await get(key + '/runs')).runs.length, 2);

@@ -128,6 +128,29 @@ def location(item: Evidence):
              "time_window", "percentile", "units", "observed_at", "origin", "methodology", "valid_until")}
 
 
+class ScopeLine(BaseModel):
+    target_id: str
+    evidence_id: str
+    source_id: str
+    snapshot: str
+    revision: str | None
+    line: int
+    quote: str
+    option: str | None = None
+    assumption_id: str | None = None
+    purpose: Literal["cohort", "shared", "input mix", "sample", "excluded"]
+    reason: str
+    location: dict
+
+
+def scope_reference(item, line, quote, target, purpose, reason, **extra):
+    meta = item.metadata
+    return ScopeLine(target_id=target, evidence_id=item.evidence_id, source_id=meta["source_id"],
+                     snapshot=meta["snapshot"], revision=meta.get("revision"), line=line,
+                     quote=quote, purpose=purpose, reason=reason, location=location(item),
+                     **extra).model_dump(mode="json")
+
+
 # Qualifiers must survive selection even when they contain no searchable number.
 WARNING = re.compile(
     r"\b(illustrative|hypothetical|example|sample only|estimate[ds]?|targets?(?: only)?|forecast|"
@@ -333,6 +356,16 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                 if (not case.workload or not workload or workload.casefold() != case.workload.casefold()
                         or (meta.get("percentile") or "").lower() != (percentile or "")
                         or (meta.get("units") or "").lower().replace("requests/sec", "rps") != fact["unit"].lower().replace("requests/sec", "rps")):
+                    if (meta.get("source_id") and meta.get("snapshot") and meta.get("path")
+                            and meta.get("line_start") and meta["line_start"] + offset <= (meta.get("line_end") or 0)):
+                        line = meta["line_start"] + offset
+                        reason = (f"Measured at {workload}, required {case.workload}."
+                                  if workload and case.workload and workload.casefold() != case.workload.casefold()
+                                  else "Workload, units or percentile do not match the required test.")
+                        check.context = [n for n in check.context
+                                         if (n["evidence_id"], n["line"]) != (item.evidence_id, line)]
+                        check.context.append(scope_reference(
+                            item, line, quote, check.target_id, "excluded", reason, option=option))
                     prefix = "" if option == "Proposal" else option + " — "
                     check.rejected_options.append(option)
                     check.gaps.append(

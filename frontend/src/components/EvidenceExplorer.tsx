@@ -25,7 +25,7 @@ export function Excerpt({ item, focus }: {item: EvidenceItem; focus?: {line?: nu
 type Preview = {version: number; snapshot: string; excerpts: EvidenceItem[]};
 
 export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded, readOnly, focus, onBack}: {
-  readOnly?: boolean; focus?: {id: string; line?: number}; onBack: () => void;
+  readOnly?: boolean; focus?: {id: string; line?: number; snapshot?: string}; onBack: () => void;
   caseId: string; version: number; evidence: EvidenceItem[]; onEvidenceUploaded: () => void;
 }) {
   const [replacement, setReplacement] = useState('');
@@ -61,7 +61,12 @@ export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded,
       setPreview(undefined);
     } finally { setBusy(false); }
   }
-  const selected = evidence.find(e => e.evidence_id === focus?.id);
+  const selected = evidence.find(e => {
+    if (e.evidence_id !== focus?.id || (focus.snapshot && focus.snapshot !== e.metadata?.snapshot)) return false;
+    if (focus.line === undefined) return true;
+    const offset = focus.line - (e.metadata?.line_start || 1);
+    return offset >= 0 && offset < e.content.split('\n').length;
+  });
   React.useEffect(() => {
     if (focus) document.querySelector('#focused-source mark')?.scrollIntoView({block:'center'});
   }, [focus]);

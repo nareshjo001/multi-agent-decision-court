@@ -233,7 +233,7 @@ def draft_adr(case, verdict):
         "Strongest objection — " + review["objection"],
         "Next test — " + review["next_check"], "Reopen when — " + review["reversal"],
         *["- " + gap for gap in review["unknowns"][:3]],
-        *[f"- {n['evidence_id']} line {n['line']} · {n['quote']}"
+        *[f"- {n.get('purpose', 'Context')} · {n['evidence_id']} line {n['line']} · {n['quote']}"
           for row in review["checks"] for n in row.get("context", [])[:3]][:5],
         "## Technical appendix", "## Context", case.problem,
         "Priority — " + (case.comparison_priority or "No automatic trade-off"),
@@ -251,8 +251,11 @@ def draft_adr(case, verdict):
         lines.append(f"- {kind} · {row['target_id']} · {row['label']} — {row['status']}")
         lines.extend(f"  - {r['relation']} · {r['evidence_id']} · {r['reason']}" for r in row["citations"])
         lines.extend(f"  - {gap}" for gap in row["gaps"])
-        lines.extend(f"  - Context · {n['evidence_id']} line {n['line']} · {n['quote']}"
-                     for n in row.get("context", []))
+        for n in row.get("context", []):
+            lines.append(f"  - Context · {n['evidence_id']} line {n['line']} · {n['quote']}")
+            if n.get("purpose"):
+                lines.append(f"    - {n['purpose']} · {n['reason']} Snapshot {n['snapshot']} · "
+                             f"Revision {n.get('revision') or 'unspecified'}")
     if review.get("obligations"):
         lines.append("## Decision dependencies")
         for item in review["obligations"]:

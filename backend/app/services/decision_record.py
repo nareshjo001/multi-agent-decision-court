@@ -50,8 +50,11 @@ def evidence_view(run):
                        conditions={k: c["location"].get(k) for k in
                                    ("workload", "environment", "observed_at", "time_window", "methodology")})
                   for c in row["citations"]]
+        # The shared reviewer gets the selected lines, never the owner's file metadata.
+        context = [{k: n[k] for k in ("evidence_id", "line", "quote", "snapshot", "option", "purpose", "reason")
+                    if k in n} for n in row.get("context", [])]
         checks.append(dict(label=row["label"], status=row["status"], hard=row["hard"],
-                           readings=quotes, context=row.get("context", []), gaps=row["gaps"]))
+                           readings=quotes, context=context, gaps=row["gaps"]))
     return dict(rationale=review["reason"], checks=checks, unknowns=review["unknowns"], objection=review["objection"],
                 selected=review.get("selected_option"), next_check=review["next_check"],
                 comparison=[dict(option=x["option"], unmet=x["unmet"]) for x in review["options"]])

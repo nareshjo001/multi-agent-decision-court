@@ -38,7 +38,7 @@ function Workspace({id}: {id: string}) {
   const [choice, setChoice] = useState('');
   const [tab, setTab] = useState('court');
   const [target, setTarget] = useState('');
-  const [source, setSource] = useState<{id: string; line?: number}>();
+  const [source, setSource] = useState<{id: string; line?: number; snapshot?: string}>();
   const [events, setEvents] = useState<CourtEvent[]>([]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -307,7 +307,7 @@ function Workspace({id}: {id: string}) {
         onStartCourt={start} isRunning={running}/>}
       {tab === 'graph' && (graph ? <>
         <DecisionGraphViewer key={trial?.run_id || current.version} graph={graph} selected={target} review={review}
-          onSelect={setTarget} onEvidence={(key,line) => { setSource({id:key,line}); navigate('evidence'); }}
+          onSelect={setTarget} onEvidence={(key,line,snapshot) => { setSource({id:key,line,snapshot}); navigate('evidence'); }}
           onEdit={editable ? key => {
             navigate('draft');
             requestAnimationFrame(() => document.getElementById('claim-input-' + key)?.focus());
@@ -329,7 +329,7 @@ function Workspace({id}: {id: string}) {
         <ReviewTrace review={snapshot.review} onInspect={inspect}/>
       </> : <VerdictDashboard key={trial?.run_id ?? choice} caseId={id} verdict={verdict || null}
         trial={trial} canReview={!archived && !running && current.state === 'VERDICT_READY' && trial?.run_id === currentRun?.run_id}
-        onEvidence={(key,id,line) => {setTarget(key); setSource({id,line}); navigate('evidence');}}
+        onEvidence={(key,id,line,snapshot) => {setTarget(key); setSource({id,line,snapshot}); navigate('evidence');}}
         onScenario={trial?.status === 'COMPLETED' && !running ? () => navigate('whatif') : undefined}
         onChallenge={editable && trial ? () => {
           navigate('draft');

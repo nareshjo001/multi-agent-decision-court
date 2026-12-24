@@ -33,7 +33,7 @@ interface VerdictDashboardProps {
   onInspect?: (id: string) => void;
   onChallenge?: () => void;
   onScenario?: () => void;
-  onEvidence?: (target: string, id: string, line: number) => void;
+  onEvidence?: (target: string, id: string, line: number, snapshot?: string) => void;
   caseId: string;
   verdict: VerdictData | null;
   onReviewSubmitted: () => void;
@@ -101,6 +101,9 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
   const measured = r?.checks.flatMap(row => row.conflict ? [] : row.citations
     .filter(c => c.option === winner && c.location.quote_line && (rejected ? row.hard && !c.meets : c.meets))
     .map(ref => ({row, ref}))) ?? [];
+  const scope = r?.checks.flatMap(row => (row.context ?? [])
+    .filter(n => n.purpose && (!n.option || n.option === winner))
+    .map(n => ({row, n}))) ?? [];
   const decisive = measured.find(m => m.row.kind === 'claim') ?? measured[0];
   const advice = Object.entries(r?.tasks || {}).filter(([role]) =>
     ['assumption_auditor','logic_analyst','theory_analyst','judge','sensitivity'].includes(role));
@@ -146,12 +149,24 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
                   ? 'Decision evidence' : 'Verified reading'}</strong> · {decisive.row.label}
                 <p>{decisive.ref.reason}</p>
                 {onEvidence && <button className="mt-2 text-left underline" onClick={() => onEvidence(
-                  decisive.row.target_id, decisive.ref.evidence_id, Number(decisive.ref.location.quote_line))}>
+                  decisive.row.target_id, decisive.ref.evidence_id, Number(decisive.ref.location.quote_line), decisive.ref.snapshot)}>
                   View evidence · line {decisive.ref.location.quote_line}</button>}
                 {onInspect && <button className="ml-3 underline" onClick={() => onInspect(decisive.row.target_id)}>Trace in graph</button>}
               </div>}
-              <p><strong>Challenge</strong> · {verdict.review.objection}</p>
-              {verdict.review.unknowns?.[0] && <p><strong>Open question</strong> · {verdict.review.unknowns[0]}</p>}
+              {verdict.review.objection !== verdict.summary_verdict_rationale &&
+                <p><strong>Challenge</strong> · {verdict.review.objection}</p>}
+              {!!scope.length && <div className="rounded-lg bg-black/20 p-3">
+                <strong>Limits of the evidence</strong>
+                {scope.map(({row,n}, i) => <div key={i} className="mt-2">
+                  {n.reason !== r?.objection && scope.findIndex(s => s.n.reason === n.reason) === i &&
+                    <p>{n.reason}</p>}
+                  <button className="text-left underline" onClick={() => onEvidence?.(
+                    row.target_id, n.evidence_id, n.line, n.snapshot)}>
+                    {n.purpose === 'excluded' ? 'Excluded reading' : 'Scope note'} · line {n.line} · {n.quote}
+                  </button>
+                </div>)}
+              </div>}
+              {verdict.review.unknowns?.[0] && verdict.review.unknowns[0] !== verdict.summary_verdict_rationale && <p><strong>Open question</strong> · {verdict.review.unknowns[0]}</p>}
               {verdict.review.obligations?.map(item => <div key={item.assumption_id} className="rounded-lg bg-black/20 p-3">
                 <strong>Dependency · {item.status}</strong>
                 <p>{item.statement}</p>

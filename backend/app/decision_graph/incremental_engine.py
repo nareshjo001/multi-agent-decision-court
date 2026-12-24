@@ -60,7 +60,7 @@ def find_downstream_affected_nodes(graph: DecisionGraph, changed_node_ids: List[
 
 
 # Bump these when the deterministic rules or prompt templates change.
-POLICY_VERSION = "scoped-observations-5"
+POLICY_VERSION = "scoped-observations-6"
 PROMPT_VERSION = "technical-review-2"
 
 
@@ -111,7 +111,7 @@ def dependencies(review, provider):
         # Scores can drift with corpus size. The ordered passages, ranges and links
         # consumed by the checker matter. Full scores remain in the selection log.
         passages = [{k: v for k, v in ref.items() if k != "relevance"} for ref in selection["included"]]
-        inputs[key] = dict(target=digest(target.model_dump(mode="json")), context=digest(passages),
+        inputs[key] = dict(target=digest(target.model_dump(mode="json")), context=digest([passages, selection.get("scope_context")]),
                            hard=key in selection["hard_ids"])
         for eid in selection["evidence_ids"]:
             edges[eid].append(key)
@@ -164,6 +164,8 @@ def prepare(review, provider, prior=None, force=False):
                 for key in review.packets.keys() - affected:
                     row = rows[key]
                     check = Check.model_validate(row)
+                    # Rebind explanatory notes to this version's selection and open obligations.
+                    check.context = [n for n in check.context if n.get("purpose") in (None, "excluded")]
                     if (check.run_id != prior["run_id"] or check.version != prior["version"]
                             or check.case_id != review.case.case_id):
                         raise ValueError()

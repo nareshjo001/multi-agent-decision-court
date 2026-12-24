@@ -4,7 +4,7 @@ import {GraphData, ReviewState} from '../types';
 
 type Props = {
   graph: GraphData; review?: ReviewState; selected: string;
-  onSelect: (key: string) => void; onEvidence: (key: string, line?: number) => void;
+  onSelect: (key: string) => void; onEvidence: (key: string, line?: number, snapshot?: string) => void;
   onEdit?: (key: string) => void; onVerdict: () => void;
 };
 const link = 'text-left text-sm text-indigo-200 underline underline-offset-4 hover:text-white';
@@ -87,7 +87,7 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
             <strong>Dependency · {dependency.status}</strong>
             <p>{dependency.reason}</p>
             {dependency.citation && <button className={link}
-              onClick={() => onEvidence(dependency.citation!.evidence_id, dependency.citation!.line)}>
+              onClick={() => onEvidence(dependency.citation!.evidence_id, dependency.citation!.line, dependency.citation!.snapshot)}>
               Open proof · line {dependency.citation.line} · {dependency.citation.quote}
             </button>}
           </div>}
@@ -97,12 +97,12 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
           <h4 className="font-semibold">Evidence and coverage</h4>
           {!row.citations.length && <p className="text-amber-200">No verified reading for this target.</p>}
           {row.context?.map((note,i) => <button key={i} className={'block break-words ' + link}
-            onClick={() => onEvidence(note.evidence_id, note.line)}>
-            Context · {note.evidence_id} line {note.line} · {note.quote}</button>)}
+            onClick={() => onEvidence(note.evidence_id, note.line, note.snapshot)}>
+            {note.purpose || 'Context'} · {note.reason} · {note.evidence_id} line {note.line} · {note.quote}</button>)}
           {row.citations.map((ref,i) => <div key={i} className="rounded-lg bg-slate-950 p-3">
             <p className={['CONTRADICTS','VIOLATES'].includes(ref.relation) ? 'text-rose-300' : 'text-emerald-300'}>{ref.relation} · {ref.reason}</p>
             <blockquote className="my-2 border-l-2 border-indigo-400 pl-3">{ref.quote}</blockquote>
-            <button className={link} onClick={() => onEvidence(ref.evidence_id, Number(ref.location.quote_line))}>
+            <button className={link} onClick={() => onEvidence(ref.evidence_id, Number(ref.location.quote_line), ref.snapshot)}>
               Open {ref.location.path || ref.evidence_id} · line {ref.location.quote_line}</button>
           </div>)}
           {limitations.map((l,i) => <p key={i} className="text-amber-200">{l}</p>)}
