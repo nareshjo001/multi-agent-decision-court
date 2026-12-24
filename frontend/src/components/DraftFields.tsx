@@ -6,11 +6,12 @@ export const inputStyle = 'mt-1.5 block w-full rounded-lg border border-slate-70
 export const actionStyle = 'rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50';
 
 const labels = {
-  title: 'Decision title', current_system: 'Current system', problem: 'Problem or symptom',
-  proposed_decision: 'Proposed change', target_metric: 'Target metric and value', units: 'Units',
-  workload: 'Workload', context: 'Context', hard_requirements: 'Hard requirements',
+  problem: 'Problem or symptom', proposed_decision: 'Proposed change',
+  workload: 'Workload', target_metric: 'Target metric and value',
+  current_system: 'Current system', alternatives: 'Alternatives', title: 'Decision title', units: 'Units',
+  context: 'Context', hard_requirements: 'Hard requirements',
   requirements: 'Soft requirements', constraints: 'Constraints', assumptions: 'Assumptions',
-  alternatives: 'Alternatives', known_gaps: 'Known gaps', claims: 'Claims to check',
+  known_gaps: 'Known gaps', claims: 'Claims to check',
 };
 type Key = keyof typeof labels;
 const lists = new Set<Key>(['requirements', 'hard_requirements', 'constraints', 'assumptions', 'alternatives', 'known_gaps', 'claims']);
@@ -39,7 +40,7 @@ export function DraftFields({ form, change, inferred = [], compact = false, addi
 }) {
   return <div className="grid gap-4 sm:grid-cols-2">
     {(Object.keys(labels) as Key[]).map(key => {
-      if (compact && !['problem','proposed_decision','workload','claims','hard_requirements'].includes(key)) return null;
+      if (compact && !['problem','proposed_decision','workload','target_metric','current_system','alternatives','claims','hard_requirements'].includes(key)) return null;
       const required = key === 'problem' || key === 'proposed_decision';
       return <label key={key} className={'text-sm text-slate-300 ' + (key === 'claims' ? 'sm:col-span-2' : '')}>
         {adding && key === 'assumptions' ? 'New assumptions' : labels[key]}{required && ' *'}
@@ -54,18 +55,15 @@ export function DraftFields({ form, change, inferred = [], compact = false, addi
 }
 
 export function routeDescription(route = 'verified') {
-  const requests: Record<string, string> = {
-    assumptions: 'One assumption challenge', critique: 'One technical critique',
-    targeted: 'Up to four specialist requests', full: 'Up to five requests including a second opinion',
-  };
-  return requests[route] ? requests[route] + ' per trial when applicable. Retries can add calls and delay. Advice cannot change verified facts.'
-    : 'Local verification only. No model calls. The graph and What-If remain available.';
+  if (route === 'challenge') return 'One focused challenge per confirmation. No retries or fallback.';
+  if (route !== 'verified') return 'Historical route. Confirm a fresh local review to continue.';
+  return 'Local verification only. No model calls. The graph and What-If remain available.';
 }
 
 export function ProviderBanner({ scope }: {scope: ProviderScope}) {
   return <div className="rounded-xl border border-amber-400/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-200 break-words">
     <strong>{scope.mode === 'DEMO' ? 'DEMO · Simulated output' : 'LIVE provider configured'}</strong>
-    <span className="ml-3">{scope.provider} / {scope.model}{scope.fallback && ' (permitted fallback ' + scope.fallback + ')'} · {scope.destination}</span>
+    <span className="ml-3">{scope.provider} / {scope.model} · {scope.destination}</span>
     <p className="mt-1 text-xs">Only confirmed decision fields and selected excerpts enter the review. The server stores drafts and history. Assigned reviewers see a summary and any evidence you explicitly share. Check any wording copied into the fields.</p>
   </div>;
 }
@@ -86,7 +84,6 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
   const [proof, setProof] = useState<Record<string, ProofEdit>>({});
   function updateProof(id: string, edit: ProofEdit) {
     setProof(previous => ({...previous, [id]: {...previous[id], ...edit}}));
-    setConsent(false);
   }
   const [included, setIncluded] = useState<string[]>(() => d.confirmed &&
     (Object.keys(scope) as (keyof ProviderScope)[]).every(k => d.provider_scope?.[k] === scope[k]) ? d.included_evidence_ids :
@@ -100,18 +97,15 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       setLinks(after.map(text => links[previous.indexOf(text)] ?? []));
     }
     setForm(next);
-    setConsent(false);
   }
   const [priority, setPriority] = useState(d.comparison_priority || '');
   const [complexity, setComplexity] = useState(d.complexity_reason || '');
-  const [choice, setRoute] = useState('verified');
-  const [consent, setConsent] = useState(false);
+
   const version = useRef(item.version);
   useEffect(() => {
     if (version.current === item.version) return;
     version.current = item.version;
-    setRoute('verified');
-    setConsent(false);
+
     if (d.confirmed) {
       setForm(fromDraft(d));
       setProof({});
@@ -130,11 +124,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const claims = splitLines(form.claims);
-  const causal = claims.some(c => /\b(because|therefore|causes?|guarantees?|improves?|faster|reduces?|scales?|always)\b/i.test(c));
-  const scaling = claims.some(c => /\b(linear(?:ly)?|scalability|scal(?:e|es|ing)|amdahl|little's law|consensus)\b/i.test(c));
-  const assumptions = causal || d.assumptions.length > 0 || splitLines(form.assumptions).length > 0;
-  const route = (choice === 'assumptions' && !assumptions) || (choice === 'critique' && !causal && !scaling)
-    ? 'verified' : choice;
+
   const original = fromDraft(d);
   const changed = (Object.keys(labels) as Key[]).filter(k => (form[k] || '') !== (original[k] || ''));
   const selected = d.evidence.filter(e => included.includes(e.evidence_id));
@@ -155,7 +145,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
           return edit?.action ? [{assumption_id, action: edit.action, reason: edit.reason,
             evidence_id: edit.evidence_id, line: edit.line}] : [];
         }),
-        provider_scope: scope, allow_live: route !== 'verified' && consent, review_mode: route,
+        provider_scope: scope, allow_live: false, review_mode: 'verified',
         comparison_priority: priority, complexity_reason: complexity,
         claim_sources: claims.map((_, i) => (links[i] ?? []).filter(id => included.includes(id))),
       });
@@ -197,7 +187,6 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       <summary className="cursor-pointer break-words text-sm">{included.includes(e.evidence_id) ? 'Included' : 'Excluded'} · {e.source_reference}</summary>
       <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={included.includes(e.evidence_id)}
         onChange={ev => {
-          setConsent(false);
           setIncluded(ev.target.checked ? [...included, e.evidence_id] : included.filter(id => id !== e.evidence_id));
         }}/>Include this excerpt</label>
       <p className="my-2 text-xs text-slate-400">{e.provenance_reason}</p>
@@ -272,21 +261,19 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
         <select className={inputStyle} multiple value={links[i] ?? []} onChange={event => {
           const next = [...links];
           next[i] = Array.from(event.target.selectedOptions, o => o.value);
-          setConsent(false);
           setLinks(next);
         }}>{selected.map(e => <option key={e.evidence_id} value={e.evidence_id}>{e.source_reference} · {e.content.slice(0, 80)}</option>)}</select>
       </label>}
       {selected.filter(e => links[i]?.includes(e.evidence_id)).map(e => <button type="button" key={e.evidence_id}
         className="block text-left text-amber-200 underline" onClick={() => {
           setLinks(old => old.map((ids,j) => j === i ? ids.filter(id => id !== e.evidence_id) : ids));
-          setConsent(false);
         }}>Remove incorrect link · {e.source_reference}</button>)}
       {!!selected.length && <p className="text-xs text-slate-400">Removing a link keeps the excerpt searchable. Uncheck the excerpt above to exclude it from the new version.</p>}
     </div>)}
     <details className="rounded-lg border border-slate-700 p-4 text-sm">
       <summary className="cursor-pointer text-indigo-200">Comparison priorities and added complexity</summary>
       <label className="mt-3 block">When eligible options trade off, prefer
-        <select value={priority} className={inputStyle} onChange={e => {setPriority(e.target.value); setConsent(false);}}>
+        <select value={priority} className={inputStyle} onChange={e => {setPriority(e.target.value);}}>
           <option value="">Show trade-offs without choosing</option>
           <option value="latency">Latency</option><option value="cost">Cost</option>
           <option value="operational steps">Operational steps</option>
@@ -294,7 +281,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       </label>
       <label className="mt-3 block">Additional burden that requires a simpler comparison
         <input className={inputStyle} value={complexity} maxLength={240} placeholder="Optional · e.g. on-call support"
-          onChange={e => {setComplexity(e.target.value); setConsent(false);}}/>
+          onChange={e => {setComplexity(e.target.value);}}/>
       </label>
     </details>
     <p className="text-sm text-slate-300">Changes since opening this version · {[
@@ -303,19 +290,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       ...(JSON.stringify(included) !== JSON.stringify(d.included_evidence_ids) ? ['Included evidence'] : []),
       ...(JSON.stringify(links) !== JSON.stringify(d.claims.map(c => c.source_evidence_ids ?? [])) ? ['Claim links'] : []),
     ].join(' · ') || 'No edits'}</p>
-    <label className="block text-sm">Review mode
-      <select id="review-mode" className={inputStyle} value={route} onChange={e => {setRoute(e.target.value); setConsent(false);}}>
-        <option value="verified">Verified checks · no model calls</option>
-        {assumptions && <option value="assumptions">Challenge assumptions · dependency or causal claim</option>}
-        {(scaling || causal) && <option value="critique">Technical critique · {scaling ? 'scaling' : 'causal reasoning'}</option>}
-        <option value="targeted">Experimental · targeted advice for unresolved questions</option>
-        <option value="full">Experimental · full court with advisory judge</option>
-      </select>
-    </label>
-    <p role="status" className="text-sm text-indigo-200">{routeDescription(route)}
-      {route !== 'verified' && ' Experimental. Choose verified checks for local review. What-If stays local.'}</p>
-    {scope.mode === 'LIVE' && route !== 'verified' && <label className="flex items-center gap-2 text-sm"><input type="checkbox" required checked={consent}
-      onChange={ev => setConsent(ev.target.checked)}/>Allow this provider to process these fields and selected excerpts for this version, including retries and repeat trials.</label>}
+    <p role="status" className="text-sm text-indigo-200">{routeDescription()} After the review you can challenge one open dependency or reasoning claim.</p>
     {error && <p role="alert" className="text-rose-300">{String(error)}</p>}
     <button disabled={busy} className={actionStyle}>{busy ? 'Saving…' : 'Confirm and open court'}</button>
   </form>;

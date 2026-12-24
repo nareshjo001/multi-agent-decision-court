@@ -315,6 +315,12 @@ def draft_adr(case, verdict):
                           "Applicability — " + record["applicability_comparison"],
                           f"{record['status']} · {record['resolution_rationale']}",
                           f"Rounds {issue['rounds']} · Stopped because of {issue['stop']}"])
+        if challenge := review.get("challenge"):
+            lines.extend(["## Optional challenge · unverified", challenge["statement"],
+                          f"Group — {challenge['cohort']} · Baseline {challenge['baseline']}",
+                          f"{challenge['status']} · {challenge['reason']} · {challenge['attempts']} model attempts"])
+            if challenge["simulated"]:
+                lines.append("Local simulation. No model contacted.")
         if review["opinions"] or review["suggestions"] or review.get("proposed_verdict"):
             lines.append("## Unverified opinions and suggested tests")
             if review.get("proposed_verdict"):

@@ -17,7 +17,7 @@ from app.intake import Submission, Confirmation, SourceInfo, build_case, check_f
 from app.models.database import get_db
 from app.models.db_models import CaseAccessDB, CaseDB, CaseVersionDB, AuditLogDB
 from app.schemas.entities import DecisionCase
-from app.services.provider_scope import describe
+from app.services.provider_scope import describe, require_route
 
 router = APIRouter(prefix="/api/cases", tags=["Cases"])
 
@@ -127,7 +127,9 @@ async def get_version(case_id: str, version: int, db: AsyncSession = Depends(get
 
 @router.post("/{case_id}/confirm")
 async def confirm_draft(case_id: str, req: Confirmation, db: AsyncSession = Depends(get_db)):
-    case = read(await require_case(db, case_id))
+    row = await require_case(db, case_id)
+    case = read(row)
+    require_route(req.review_mode)
     scope = describe()
     if req.version != case.version or req.provider_scope != scope:
         raise HTTPException(409, "Draft or provider changed. Refresh before confirming.")
@@ -135,6 +137,24 @@ async def confirm_draft(case_id: str, req: Confirmation, db: AsyncSession = Depe
     local_only = req.review_mode == "verified" and "review_mode" in req.model_fields_set
     if scope["mode"] == "LIVE" and not local_only and not req.allow_live:
         raise HTTPException(409, "Explicit permission for live processing is required.")
+    if req.review_mode == "challenge":
+        from app.models import runs
+        from app.orchestration.focused import bind_challenge
+        latest, saved = await runs.current_result(db, row)
+        if not latest or not req.challenge or latest.run_id != req.challenge.baseline:
+            raise HTTPException(409, "Select the latest completed local review.")
+        if (case.provider_scope != scope or case.review_mode not in {"verified", "challenge"}
+                or (saved["verdict"].get("review") or {}).get("routing_version") != "focused-v1"):
+            raise HTTPException(409, "Run a current local review before requesting advice.")
+        try:
+            bind_challenge(case, req, saved["verdict"]["review"])
+        except Rejected as exc:
+            raise HTTPException(422, str(exc)) from exc
+        await save(db, case, "DRAFT_CONFIRMED", scope=scope, challenge=case.challenge.kind,
+                   baseline=latest.run_id)
+        return response(await require_case(db, case_id))
+    if req.challenge:
+        raise HTTPException(422, "A challenge requires a separate confirmation.")
     # Older unconfirmed drafts may predate the confirmed_once marker. Recover
     # obligations only from this case's last confirmed snapshot, without editing it.
     if not case.confirmed:
@@ -245,6 +265,8 @@ async def upload_document(
     case.evidence.extend(items)
     case.intake_version = 2
     case.confirmed = False
+    case.challenge = None
+    case.review_mode = "verified"
     case.provider_scope = {}
     case.included_evidence_ids = []
     await save(db, case, "EXCERPT_REPLACED" if replace_id else "DOCUMENT_INGESTED",

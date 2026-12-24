@@ -304,7 +304,16 @@ async def test_no_cross_scope_prompts_or_fallback(people, monkeypatch):
     monkeypatch.setattr(provider_scope.MockLLMProvider, "generate_text", capture)
     assert (await owner.post(foreign + "/court/start")).status_code == 404
     assert not messages
-    path, run = await trial(owner, "PERMITTED_QUESTION", mode="full")
+    path, run = await trial(owner, "PERMITTED_QUESTION")
+    case = (await owner.get(path)).json()["data"]
+    denied = dict(review_mode="full", version=case["version"], provider_scope=case["provider_scope"],
+                  included_evidence_ids=case["included_evidence_ids"])
+    assert (await owner.post(path + "/confirm", json=denied)).status_code == 409
+    assert not messages
+    # Exercise the shared provider boundary independently of disabled research routes.
+    from app.schemas.entities import DecisionCase
+    scoped, mock = provider_scope.for_review(DecisionCase.model_validate(case))
+    await mock.generate_text([provider_scope.LLMMessage(role="user", content=scoped.model_dump_json())])
     assert "PERMITTED_QUESTION" in str(messages)
     assert "OTHER_ORG_CANARY" not in str(messages) and "WITHHELD_VALUE" not in str(messages)
     count = len(messages)

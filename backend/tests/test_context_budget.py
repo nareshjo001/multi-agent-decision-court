@@ -142,7 +142,7 @@ def test_a11_split_recombine_and_recheck(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a11_api_six_targets_unlinked_conflict_and_tiny_limit(monkeypatch):
+async def test_a11_api_six_targets_unlinked_conflict_and_tiny_limit(monkeypatch, research_api):
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             decision = await client.post("/api/cases", json={

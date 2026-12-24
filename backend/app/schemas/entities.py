@@ -4,7 +4,7 @@ Implements Modules 3, 6, 7, 10, 11, 12, 14, 15, 18, 19, 32.
 """
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, ConfigDict
 import uuid
 
@@ -186,10 +186,29 @@ class AgentFinding(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ChallengeSource(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    evidence_id: str
+    snapshot: str = Field(min_length=1)
+    line: int = Field(ge=1)
+
+
+class Challenge(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    baseline: str
+    kind: Literal["dependency", "reasoning"]
+    target_id: str
+    cohort: str = Field(min_length=1, max_length=160)
+    source: ChallengeSource | None = None
+    missing: bool = False
+    confirmed: Literal[True]
+
+
 # Module 3: Universal Case Input
 class DecisionCase(BaseModel):
     intake_version: int = 0
     review_mode: str = "verified"
+    challenge: Challenge | None = None
     comparison_priority: str = ""
     complexity_reason: str = ""
     raw_text: Optional[str] = None

@@ -102,9 +102,9 @@ export const apiClient = {
     return res.data;
   },
 
-  async startCourt(caseId: string, full = false) {
+  async startCourt(caseId: string, full = false, challenge_version?: number) {
     const res = await axios.post(`${API_BASE}/cases/${caseId}/court/start`, null, {
-        params: {full},
+        params: {full, challenge_version},
       headers: { 'Idempotency-Key': crypto.randomUUID() },
     });
     return res.data;

@@ -19,6 +19,12 @@ for key in ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "HUGGINGFACE_API_KEY", "OPEN
     os.environ.pop(key, None)
 
 
+@pytest.fixture
+def research_api(monkeypatch):
+    """Opt in to historical API fixtures only in this isolated test process."""
+    monkeypatch.setattr("app.services.provider_scope.RESEARCH_API", True)
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def isolated_app(monkeypatch):
     from app.config import settings

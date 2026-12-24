@@ -57,6 +57,12 @@ async function stop() {
 }
 
 async function exercise(page) {
+  async function capture(name) {
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), name + ' viewport overflow');
+    if (process.env.COURT_PHASE22_OUTPUT) await page.screenshot({
+      path:path.join(process.env.COURT_PHASE22_OUTPUT, name + '.png'), animations:'disabled'});
+  }
+  await page.setViewportSize({width:1440,height:960});
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.setDefaultTimeout(10000);
@@ -76,6 +82,15 @@ async function exercise(page) {
   const visible = text => page.getByText(text, {exact: false}).first().waitFor();
   const scope = (await get('/health')).provider_scope;
   assert.equal(scope.mode, 'DEMO');
+  await page.goto(origin + '/create');
+  await page.getByLabel('Problem or symptom').fill('Peak latency');
+  await page.getByLabel('Proposed change').fill('Scale workers');
+  await page.getByLabel('Target metric and value').fill('p95 latency < 200 ms');
+  await page.getByLabel('Workload').fill('500 RPS');
+  await button('Open draft for review').press('Enter');
+  await visible('Local verification only');
+  assert.equal(await page.getByLabel('Workload').inputValue(), '500 RPS');
+  console.log('PASS keyboard quick intake and explicit local confirmation screen');
   const item = await post('/cases', {data: {
     problem: 'Search must return immediately current results on catalog V1 at 500 RPS.',
     proposed_decision: 'Add Redis caching', workload: '500 RPS', target_metric: limit,
@@ -134,6 +149,7 @@ async function exercise(page) {
   console.log('PASS Redis and index trials', first.run_id, second.run_id);
   await page.goto(origin + key);
   await button('What changed').click();
+  await page.waitForFunction(() => document.querySelector('select option:checked') && [...document.querySelectorAll('select')].some(s => s.value === 'workload'));
   await page.getByLabel('Change one input').selectOption(second.input.requirements[0].req_id);
   await page.getByLabel('Proposed value').fill('100');
   const confirm = page.getByLabel('Confirm 200');
@@ -150,6 +166,9 @@ async function exercise(page) {
   assert(!strict.citations.some(c => c.value === '90'));
   assert(scenario.result.report.markdown_content.includes('Hypothetical only'));
   assert(scenario.result.verdict.review.reason.includes('Index only p95 latency 160 ms fails < 100 ms'));
+  assert.equal(scenario.baseline_option, 'Index only');
+  assert(!scenario.result.verdict.review.calls.length);
+  await capture('What-If');
   assert(scenario.result.verdict.review.next_check.includes('matched test of the proposal at 500 RPS'));
   console.log('PASS 100 ms What-If and keyboard confirmation', scenario.scenario_id);
 
@@ -158,6 +177,8 @@ async function exercise(page) {
   await page.reload();
   await button('Decision').click();
   await page.getByRole('heading', {name: 'Simpler alternative available'}).waitFor();
+  await visible('Selected option · Index only');
+  await capture('Simpler-winner');
   const download = page.waitForEvent('download');
   await button('Download Markdown ADR').click();
   assert.equal(fs.readFileSync(await (await download).path(), 'utf8'), secondText);
@@ -169,6 +190,8 @@ async function exercise(page) {
   assert.equal((await get(key)).data.target_metric, limit);
   await page.getByLabel('Run history').selectOption(first.run_id);
   await page.getByRole('heading', {name: 'Insufficient evidence'}).waitFor();
+  await visible('Response ·');
+  await capture('Hold');
   const excluded = page.getByRole('button', {name: /Excluded reading .*90 ms/}).first();
   await excluded.click();
   assert.equal((await page.locator('#focused-source mark').innerText()).trim(), 'p95 latency = 90 ms');
@@ -180,6 +203,39 @@ async function exercise(page) {
   assert.equal((await get(key + '/runs')).runs.length, 2);
   assert.deepEqual(errors, []);
   console.log('PASS worker restart, saved scenario, both records, original target and downloaded ADR');
+  await button('Return to current case').click();
+  await button('What changed').click();
+  await page.getByRole('button', {name: /Open requirement/}).click();
+  const adoption = page.waitForResponse(r => r.url().endsWith('/adopt'));
+  await button('Adopt as a new draft').click();
+  assert((await adoption).ok());
+  await visible('Local verification only');
+  const adopted = await get(key);
+  assert(!adopted.data.confirmed);
+  assert.equal(adopted.data.target_metric, 'p95 latency < 100 ms');
+  assert.equal((await page.request.post(api + key + '/court/start')).status(), 409);
+  await add('measured', 'p95 latency = 85 ms');
+  await page.reload();
+  await visible('Local verification only');
+  const excludedInputs = page.locator('details[open]').getByLabel('Include this excerpt');
+  for (const _ of await excludedInputs.all()) await excludedInputs.first().check();
+  await visible('7 of 7 excerpts');
+  await button('Confirm and open court').press('Enter');
+  const selectiveReply = page.waitForResponse(r => r.url().includes('/court/start'));
+  await button('Review decision').press('Enter');
+  const selective = (await (await selectiveReply).json()).verdict.review;
+  assert(selective.impact.reused.length && selective.impact.recomputed.length);
+  assert(selective.checks.some(c => c.citations.some(s => s.value === '85')));
+  const fullReview = (await post(key + '/court/start?full=true')).verdict.review;
+  for (const field of ['outcome','selected_option','reason','next_check','reversal']) {
+    assert.deepEqual(selective[field], fullReview[field], field);
+  }
+  const facts = r => r.checks.map(c => [c.target_id,c.status,c.citations]);
+  assert.deepEqual(facts(selective), facts(fullReview));
+  assert(!selective.calls.length && !fullReview.calls.length);
+  assert.equal(await exportRecord(second), secondText);
+  assert.deepEqual(await get(key + '/runs/' + second.run_id + '/scenarios/' + scenario.scenario_id), scenario);
+  console.log('PASS adoption, blocked draft, new measurement, selective and full rechecks, immutable history');
   // A real confirmation, proof hyperlink and withdrawal on an independent synthetic case.
   const obligation = 'All ledger balances survive cutover';
   const ledger = await post('/cases', {data: {
@@ -218,11 +274,8 @@ async function exercise(page) {
   await page.locator('#focused-source mark').waitFor();
   assert.match(await page.locator('#focused-source mark').textContent(), /124 ms/);
   await button('Decision').click();
-  await button('Choose an optional challenge').click();
-  await page.waitForFunction(() => document.activeElement.id === 'review-mode');
-  assert.equal(await page.locator('#review-mode').inputValue(), 'verified');
-  assert.equal(await page.locator('#review-mode option[value="critique"]').count(), 0);
-  await button('Decision').click();
+  await visible('No open dependency or reasoning claim');
+  assert.equal(await page.locator('#review-mode').count(), 0);
   await button('Inspect dependency').click();
   await page.getByRole('button', {name:/Open proof/}).click();
   await page.locator('#focused-source mark').waitFor();
@@ -285,30 +338,69 @@ async function exercise(page) {
     hard_requirements:['Cost <= 12']
   }});
   const path19 = '/cases/' + scaling.case_id;
+  await post(path19 + '/upload', {multipart:{file:{name:'rollback.txt',mimeType:'text/plain',
+    buffer:Buffer.from('Only one build was tested.\n' + 'long observation '.repeat(100))}}});
   await page.goto(origin + path19);
-  const mode = page.locator('#review-mode');
-  assert.equal(await mode.inputValue(), 'verified');
-  assert.equal(await mode.locator('option[value="critique"]').count(), 1);
-  await mode.selectOption('assumptions');
-  await visible('One assumption challenge');
+  await page.getByLabel('Include this excerpt').check();
+  await visible('Local verification only');
+  assert.equal(await page.locator('#review-mode').count(), 0);
   const saved19 = page.waitForResponse(r => r.url().endsWith('/confirm'));
-  await button('Confirm and open court').click();
+  await button('Confirm and open court').press('Enter');
   assert.equal((await saved19).status(), 200);
-  const advice = await post(path19 + '/court/start');
+  const localResponse = page.waitForResponse(r => r.url().includes('/court/start'));
+  await button('Review decision').press('Enter');
+  const baseline = await (await localResponse).json();
+  assert.equal(baseline.verdict.review.route, 'verified');
+  assert.equal(baseline.verdict.review.calls.length, 0);
+  await button('Choose an optional challenge').press('Enter');
+  const target = page.getByLabel('Challenge target');
+  await target.waitFor();
+  assert(await target.evaluate(el => document.activeElement === el));
+  await page.keyboard.press('Tab');
+  assert(await page.getByLabel('Affected group').evaluate(el => document.activeElement === el &&
+    (getComputedStyle(el).outlineStyle !== 'none' || getComputedStyle(el).borderColor !== 'rgb(51, 65, 85)')));
+  assert.equal(await target.locator('option').count(), 3);
+  await button('Cancel challenge').press('Enter');
+  assert.equal((await get(path19 + '/runs')).runs.length, 1);
+  await button('Choose an optional challenge').press('Enter');
+  await target.selectOption({index:1});
+  await page.getByLabel('Affected group').fill('Peak traffic');
+  await page.getByLabel('Approved evidence line').selectOption('missing');
+  const consent = page.getByLabel(/I approve these inputs/);
+  await consent.press('Space');
+  await page.getByLabel('Affected group').fill('Peak rollback traffic');
+  assert(!(await consent.isChecked()));
+  assert(await button('Run one challenge').isDisabled());
+  await page.getByLabel('Approved evidence line').selectOption('0');
+  await page.locator('form p').filter({hasText:'Only one build was tested.'}).waitFor();
+  assert.equal(await page.getByLabel('Approved evidence line').locator('option').count(), 3);
+  await consent.press('Space');
+  const challengeReply = page.waitForResponse(r => r.url().includes('/court/start') && r.url().includes('challenge_version='));
+  await button('Run one challenge').press('Enter');
+  const advice = await (await challengeReply).json();
   const report = advice.verdict.review;
-  assert.equal(report.route, 'assumptions');
+  assert.equal(report.route, 'challenge');
   assert.equal(report.outcome, 'INSUFFICIENT_EVIDENCE');
   assert.equal(report.tasks.assumption_auditor.status, 'complete');
   assert.equal(report.tasks.theory_analyst.status, 'skipped');
-  assert(report.opinions.length && !report.calls.length);
-  await page.reload();
+  assert(report.opinions.length && !report.calls.length && !report.challenge.attempts);
+  assert(report.challenge.simulated && report.challenge.statement === 'Rollback succeeds on this build');
+  const note = page.getByRole('complementary',{name:'Focused advice'});
+  await note.waitFor();
+  assert((await note.innerText()).includes(report.challenge.statement));
+  assert.equal(report.challenge.source.quote, 'Only one build was tested.');
+  await note.getByRole('button',{name:/Line 1/}).press('Enter');
+  assert.equal((await page.locator('#focused-source mark').innerText()).trim(), report.challenge.source.quote);
   await button('Decision').click();
-  await visible('Experimental advice · Completed');
+  await note.evaluate(el => el.scrollIntoView({block:'center'}));
+  await capture('Challenged-assumption');
+  assert.equal((await get(path19 + '/runs')).runs.length, 2);
   await page.getByRole('combobox', {name:'Optional advice'}).selectOption({label:'Rejected'});
+  assert(!(await get(path19 + '/runs/' + advice.run_id)).human_review);
   await page.getByLabel('ACCEPT', {exact:true}).check();
   await page.getByLabel('Review notes').fill('Missing proof acknowledged. Repeat rollback on the current build.');
   const written = page.waitForResponse(r => r.url().endsWith(path19 + '/review'));
-  await button('Record decision').click();
+  await button('Record decision').press('Enter');
   const response19 = await written;
   assert(response19.ok(), await response19.text());
   await page.locator('p').filter({hasText:'Optional advice — Rejected'}).first().waitFor();
@@ -335,7 +427,7 @@ async function exercise(page) {
     const start = Date.now();
     await page.goto(origin + historyPath);
     await button('Decision').click();
-    await visible('Evidence and requirements');
+    await visible('Evidence checks and review history');
     page.off('request', listen);
     const details = requests.filter(url => url.includes('/runs/'));
     console.log('History', count, 'runs, load to decision', Date.now()-start, 'ms, case requests',

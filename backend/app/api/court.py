@@ -179,9 +179,9 @@ async def publish_progress(case_id, run_id, queue):
 async def start_court_session(
     case_id: str, db: AsyncSession = Depends(get_db),
     idempotency_key: str | None = Header(None, min_length=1, max_length=128),
-    full: bool = False,
+    full: bool = False, challenge_version: int | None = None,
 ):
-    run = await runs.claim(db, case_id, idempotency_key)
+    run = await runs.claim(db, case_id, idempotency_key, challenge_version=challenge_version)
     run_id = run.run_id
     events = []
     queue = asyncio.Queue()
@@ -451,10 +451,10 @@ async def run_what_if_scenario(case_id: str, req: WhatIfRequest, db: AsyncSessio
         raise HTTPException(409, "Select the latest completed review of a confirmed draft.")
     try:
         changed = apply_change(original, req)
-        # A scenario is a local recomputation unless the caller explicitly requests
-        # the already approved optional route for that version.
-        if not req.allow_live:
-            changed.review_mode = "verified"
+        if req.allow_live:
+            raise HTTPException(422, "What-If runs locally. Request advice on a confirmed review.")
+        changed.review_mode = "verified"
+        changed.challenge = None
         decision, provider = for_review(changed)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -463,7 +463,8 @@ async def run_what_if_scenario(case_id: str, req: WhatIfRequest, db: AsyncSessio
     label = next(t["label"] for t in scenario_targets(original) if t["target_id"] == req.target_id)
     snapshot = dict(scenario_id=scenario_id, change=change, original_label=label,
                     input=decision.model_dump(mode="json"),
-                    baseline=data["verdict"]["verdict"], baseline_reason=data["verdict"]["summary_verdict_rationale"])
+                    baseline=data["verdict"]["verdict"], baseline_reason=data["verdict"]["summary_verdict_rationale"],
+                    baseline_option=(data["verdict"].get("review") or {}).get("selected_option"))
     await db.commit()
     court = CourtOrchestrator(provider=provider)
     court.baseline = baseline_review(run)
@@ -495,6 +496,8 @@ async def adopt_scenario(case_id: str, run_id: str, scenario_id: str, db: AsyncS
     change = WhatIfRequest.model_validate_json(row.change_json)
     draft = apply_change(DecisionCase.model_validate_json(run.input_json), change)
     draft.confirmed = False
+    draft.review_mode = "verified"
+    draft.challenge = None
     draft.provider_scope = {}
     draft.exclusions = []
     await save(db, draft, "SCENARIO_ADOPTED", run_id=run_id, scenario_id=scenario_id)

@@ -11,9 +11,10 @@ function Comparison({scenario}: {scenario: Scenario}) {
   const verdict = result.verdict;
   const review = verdict.review;
   const [selected, select] = useState(review?.impact?.recomputed[0] || change.target_id);
-  const [source, setSource] = useState<{id: string; line?: number}>();
-  const excerpt = input.evidence.find(e => e.evidence_id === source?.id);
-  const stable = baseline === verdict.verdict;
+  const [source, setSource] = useState<{id: string; line?: number; snapshot?: string}>();
+  const excerpt = input.evidence.find(e => e.evidence_id === source?.id && (!source.snapshot || e.metadata.snapshot === source.snapshot));
+  const stable = baseline === verdict.verdict &&
+    (scenario.baseline_option === undefined || (scenario.baseline_option || '') === (review?.selected_option || ''));
   const limit = review?.checks.find(c => c.target_id === change.target_id && c.kind === 'requirement');
   const sameClaim = review?.checks.find(c => c.kind === 'claim' && c.label === scenario.original_label);
   useEffect(() => {
@@ -25,6 +26,9 @@ function Comparison({scenario}: {scenario: Scenario}) {
     <p className="text-xs text-slate-400">Hypothetical · {scenario_id} · based on v{change.version} · {change.run_id}</p>
     <p className="text-indigo-200">{change.kind} · {scenario.original_label} → {limit?.label || change.proposed}
       {change.kind === 'workload' && ' ' + change.units}</p>
+    <p className="text-sm">Simulated change · {change.original} → {change.proposed} {change.units}.
+      {change.kind === 'workload' && ' A different workload needs a new measurement. No performance is predicted.'}</p>
+    {scenario.baseline_option !== undefined && <p>Selected option · {scenario.baseline_option || 'None'} → {review?.selected_option || 'None'}</p>}
     {limit && <p className="text-sm">The revised limit is {limit.status.toLowerCase()}.
       {sameClaim && <> The separate claim “{sameClaim.label}” still uses the original threshold.
         Its status is {sameClaim.status.toLowerCase()}.</>}</p>}
@@ -38,7 +42,7 @@ function Comparison({scenario}: {scenario: Scenario}) {
       <p className="text-sm">No unresolved measurement gaps reported.</p>}
     {review?.obligations?.map(a => <p key={a.assumption_id} className="text-sm text-slate-300">
       {a.statement} · {a.status} · {a.reason} {a.citation && <button className="underline"
-        onClick={() => setSource({id:a.citation!.evidence_id, line:a.citation!.line})}>Open line {a.citation.line}</button>}
+        onClick={() => setSource({id:a.citation!.evidence_id, line:a.citation!.line, snapshot:a.citation!.snapshot})}>Open line {a.citation.line}</button>}
     </p>)}
     {!review?.obligations && input.assumptions.map((a,i) => <p key={i} className="text-sm text-slate-300">Assumption to verify · {a.statement}</p>)}
     <details><summary className="cursor-pointer text-sm text-indigo-200">Hypothetical report</summary>
@@ -46,7 +50,8 @@ function Comparison({scenario}: {scenario: Scenario}) {
     </details>
     <DecisionGraphViewer graph={result.graph_data} review={review} selected={selected}
       onSelect={id => {select(id); setSource(undefined);}}
-      onEvidence={(id,line) => setSource({id,line})} onVerdict={() => document.getElementById('scenario-heading')?.focus()}/>
+      onEvidence={(id,line,snapshot) => setSource({id,line,snapshot})} onVerdict={() => document.getElementById('scenario-heading')?.focus()}/>
+    {source && !excerpt && <p role="alert">This source version is unavailable in the scenario.</p>}
     {excerpt && <Excerpt item={excerpt} focus={source}/>}
   </section>;
 }
@@ -63,10 +68,26 @@ export function WhatIfSandbox({trial, archived, onAdopt}: {trial: Trial; archive
   const target = list?.targets.find(t => t.target_id === key);
   useEffect(() => {
     let open = true;
-    apiClient.scenarios(id, run).then(items => {if (open) setList(items);})
+    apiClient.scenarios(id, run).then(items => {
+      if (!open) return;
+      setList(items);
+      const review = trial.snapshot.verdict?.review;
+      const checks = review?.checks || [];
+      const relevant = [
+        review?.challenge?.target,
+        review?.obligations?.find(o => o.blocking)?.assumption_id,
+        checks.find(c => c.hard && c.status === 'UNSATISFIED')?.target_id,
+        checks.some(c => c.context?.some(n => n.purpose === 'excluded' && /workload|RPS/i.test(n.reason || '')))
+          ? items.targets.find(t => t.kind === 'workload')?.target_id : undefined,
+        checks.find(c => c.hard)?.target_id,
+      ];
+      const first = relevant.map(key => items.targets.find(t => t.target_id === key)).find(Boolean) || items.targets[0];
+      setKey(first?.target_id || '');
+      setValue(first?.kind === 'evidence' ? 'unavailable' : '');
+    })
       .catch(() => {if (open) setMessage('Unable to load scenarios. Refresh the case.');});
     return () => {open = false;};
-  }, [id, run]);
+  }, [id, run, trial]);
   async function perform(action: () => Promise<void>) {
     setBusy(true);
     setMessage('');

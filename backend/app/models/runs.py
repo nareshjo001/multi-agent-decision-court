@@ -13,7 +13,7 @@ from app.config import settings
 from app.models import database
 from app.models.db_models import AuditLogDB, CaseAccessDB, CaseDB, CourtRunDB, VerdictDB
 from app.schemas.entities import DecisionCase, generate_id
-from app.services.provider_scope import require_scope
+from app.services.provider_scope import require_scope, require_route
 
 # Also serialize short claims on SQLite's shared in-memory connection in tests.
 _claim_lock = asyncio.Lock()
@@ -55,12 +55,21 @@ def audit_checks(db, run, review):
             db.add(audit(run, "MODEL_RETRY", role=call["role"], attempt=call["attempt"]))
 
 
-async def claim(db: AsyncSession, case_id: str, key: str | None):
+async def claim(db: AsyncSession, case_id: str, key: str | None, *, challenge_version=None):
     async with _claim_lock:
         case = await require_case(db, case_id)
         if case.state == "ANALYZING":
             raise HTTPException(409, "A trial is already active.")
-        require_scope(DecisionCase.model_validate_json(case.data_json))
+        decision = DecisionCase.model_validate_json(case.data_json)
+        require_route(decision.review_mode)
+        require_scope(decision)
+        if decision.review_mode == "challenge":
+            if not decision.challenge or challenge_version != case.version:
+                raise HTTPException(409, "Confirm this challenge version before starting.")
+            if await db.scalar(runs(case_id).where(CourtRunDB.version == case.version).limit(1)):
+                raise HTTPException(409, "Challenge already attempted. Confirm a new request.")
+        elif challenge_version is not None:
+            raise HTTPException(409, "The selected challenge is no longer current.")
         prior = await db.scalar(runs(case_id).with_only_columns(CourtRunDB.run_id).limit(1))
         run = CourtRunDB(
             case_id=case_id, version=case.version, owner_id=actor().user_id,

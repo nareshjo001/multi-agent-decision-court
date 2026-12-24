@@ -238,7 +238,7 @@ async def test_explicit_local_review_with_live_configuration(client, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a06_recording_provider(client, monkeypatch, tmp_path):
+async def test_a06_recording_provider(client, monkeypatch, tmp_path, research_api):
     calls = []
 
     class Recorder:

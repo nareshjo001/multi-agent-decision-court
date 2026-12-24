@@ -15,6 +15,7 @@ from app.agents.theory_analyst import TheoryAnalystAgent
 from app.config import settings
 from app.memory.memory_manager import CaseMemory
 from app.orchestration.disputes import debate, priorities
+from app.orchestration import focused
 from app.agents.alternative_generator import AlternativeGeneratorAgent
 from app.agents.risk_analyst import RiskAnalystAgent
 from app.schemas.entities import AgentFinding, Theory, generate_id
@@ -29,6 +30,7 @@ class ReviewPlan:
         case = review.case.model_copy(update={"evidence": list(review.sources.values())})
         self.case = case
         self.mode = case.review_mode
+        self.focused = self.mode == "challenge" and case.challenge is not None
         self.limit = asyncio.Semaphore(settings.MAX_PARALLEL_CHECKS)
         self.memory = CaseMemory(case_id=case.case_id, metadata={"run_id": review.run_id, "version": case.version})
         self.tasks = {}
@@ -42,6 +44,8 @@ class ReviewPlan:
                                         (self.profile and re.search(
                                             r"\b(adopt|add|introduce|upgrade|replace|migrate|deploy|split|move|persist|build|new)\b",
                                             case.proposed_decision, re.I))))
+        if self.mode in ("verified", "challenge"):
+            self.court.update(routing_version="focused-v1", challenge_targets=focused.targets(case, review.obligations))
         ids = [*self.targets, *(a.assumption_id for a in case.assumptions),
                *(a.alt_id for a in case.alternatives), *(e.evidence_id for e in case.evidence)]
         if (len(ids) != len(set(ids)) or len(review.claims) != len(case.claims)
@@ -175,7 +179,7 @@ class ReviewPlan:
         self.add("alternative_generator", self.targets + [a.alt_id for a in case.alternatives],
                  "Compare baseline, least change and proposal using measured effort.", prerequisites)
         self.contested = priorities(review)
-        if self.mode not in {"verified", "targeted", "full"}:
+        if self.mode not in {"verified", "challenge", "targeted", "full"}:
             # Focused specialist routes retain their existing trigger and call scope.
             self.contested = [row for row in self.contested if row["conflict"] or row["gaps"]
                               or row["status"] in ("UNSATISFIED", "CONTRADICTED")]
@@ -199,6 +203,14 @@ class ReviewPlan:
         critique = "theory_analyst" if theories else "logic_analyst"
         enabled = {"assumptions": ("assumption_auditor",), "critique": (critique,),
                    "targeted": roles[:-1], "full": roles}.get(self.mode, ())
+        if self.focused:
+            request = case.challenge
+            chosen = focused.ROLES[request.kind]
+            eligible = any(t["id"] == request.target_id and t["kind"] == request.kind
+                           for t in self.court["challenge_targets"])
+            enabled = (chosen,) if eligible else ()
+            self.add(chosen, [request.target_id], "One selected target after local verification.",
+                     ["policy"], skip=not eligible, optional=True)
         for role in roles:
             task = self.tasks[role]
             if task["status"] == "planned" and role not in enabled:
@@ -219,7 +231,8 @@ class ReviewPlan:
             return self.memory.check_opinions(role, findings, self.tasks[role]["targets"],
                                               self.review.claims, self.review.proposal, case.proposed_decision)
 
-        batches = await asyncio.gather(*(self.run(role, lambda r=role: collect(r, *jobs[r])) for role in jobs))
+        batches = [] if self.focused else await asyncio.gather(*(
+            self.run(role, lambda r=role: collect(r, *jobs[r])) for role in jobs))
         seen = set()
         for role, batch in zip(jobs, batches):
             for target, text in batch or []:
@@ -325,6 +338,8 @@ class ReviewPlan:
         self.tasks["policy"]["status"] = "running"
         review.decide(verdict)
         self.tasks["policy"]["status"] = "complete"
+        if self.focused:
+            await focused.challenge(self, verdict)
         if self.tasks["judge"]["status"] != "complete":
             verdict.review["proposed_verdict"] = None
         self.note("policy", "REC-" + review.run_id, verdict.summary_verdict_rationale, verdict.verdict.value)

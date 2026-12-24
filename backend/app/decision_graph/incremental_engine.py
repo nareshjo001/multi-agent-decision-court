@@ -73,7 +73,8 @@ def dependencies(review, provider):
 
     case = review.case
     from datetime import date
-    rules = dict(route=case.review_mode, review_date=date.today().isoformat(), selection="qualified-lines-2", policy=POLICY_VERSION, prompt=PROMPT_VERSION, judge=digest(JUDGE_SYSTEM_PROMPT),
+    rules = dict(route=case.review_mode, routing="focused-v1" if case.review_mode in ("verified", "challenge") else "research",
+                 challenge=digest(case.challenge.model_dump()) if case.challenge else None, review_date=date.today().isoformat(), selection="qualified-lines-2", policy=POLICY_VERSION, prompt=PROMPT_VERSION, judge=digest(JUDGE_SYSTEM_PROMPT),
                  provider=case.provider_scope, model=provider.model_name,
                  timeout=settings.LLM_TIMEOUT_SECONDS, temperature=settings.TEMPERATURE,
                  retries=settings.LLM_MAX_RETRIES, token_limit=settings.LLM_RUN_TOKEN_LIMIT,

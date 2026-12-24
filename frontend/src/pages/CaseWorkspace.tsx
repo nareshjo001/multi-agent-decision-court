@@ -130,7 +130,7 @@ function Workspace({id}: {id: string}) {
     };
   }, [id, runningId, choice, refresh]);
 
-  const start = async () => {
+  const start = async (challengeVersion?: number) => {
     if (pending.current || runningId || choice) return;
     pending.current = true;
     setStarting(true);
@@ -147,7 +147,7 @@ function Workspace({id}: {id: string}) {
       } catch { /* The final refresh also covers a transient connection failure. */ }
     }, 250);
     try {
-      await apiClient.startCourt(id, full);
+      await apiClient.startCourt(id, full, challengeVersion);
       setFull(false);
       setTab('verdict');
     } catch {
@@ -218,7 +218,7 @@ function Workspace({id}: {id: string}) {
   const verdict = snapshot?.verdict || legacy?.verdict;
   const review = verdict?.review || snapshot?.review;
   const data = trial?.input ?? current.data;
-  const confirmed = current.data.confirmed && current.data.provider_scope &&
+  const confirmed = ['verified','challenge'].includes(current.data.review_mode || '') && current.data.confirmed && current.data.provider_scope &&
     (Object.keys(scope) as (keyof ProviderScope)[]).every(key => current.data.provider_scope?.[key] === scope[key]);
   const showDraft = !archived && !running && (tab === 'draft' || (tab === 'court' && !confirmed));
   const graph = snapshot?.graph_data ?? (!archived ? current.graph : undefined);
@@ -245,7 +245,7 @@ function Workspace({id}: {id: string}) {
           Version {trial?.version ?? legacy?.version ?? current.version} · {archived ? 'Read only · ' + (trial?.status || 'Legacy') : current.state}
         </p>
         <h1 className="mt-2 break-words text-2xl font-bold">{legacy ? 'Historical decision' : data.title}</h1>
-        {!legacy && <p className="mt-1 break-words text-sm text-slate-300">{data.proposed_decision}</p>}
+        {!legacy && data.title !== data.proposed_decision && <p className="mt-1 break-words text-sm text-slate-300">{data.proposed_decision}</p>}
         <p className="mt-2 break-all font-mono text-xs text-slate-400">{id}</p>
       </div>
       <label className="min-w-0 max-w-full text-sm text-slate-300">Run history
@@ -260,7 +260,7 @@ function Workspace({id}: {id: string}) {
       {history.has_more && <button className="text-sm text-indigo-200 underline" onClick={() => void older('runs')}>Older runs</button>}
     </header>
     {archived && <p className="text-sm text-amber-200">Viewing saved history. <button className="underline" onClick={() => choose('')}>Return to current case</button></p>}
-    {!showDraft && !legacy && <ProviderBanner scope={trial && data.provider_scope?.mode ? data.provider_scope : scope}/>}
+    {!showDraft && !legacy && !verdict && <ProviderBanner scope={trial && data.provider_scope?.mode ? data.provider_scope : scope}/>}
     {!legacy && !!data.exclusions?.length && <details className="break-words text-sm text-amber-300">
       <summary className="cursor-pointer">Excluded material cannot support this decision · {data.exclusions.length} exclusions</summary>
       <ul>{data.exclusions.map((item,i) => <li className="mt-1" key={i}>{item}</li>)}</ul>
@@ -299,12 +299,12 @@ function Workspace({id}: {id: string}) {
           onClick={() => inspect(c.claim_id)}>{c.statement}</button>)}
         <button className="text-indigo-200 underline" onClick={() => navigate('evidence')}>Approved excerpts · {data.evidence.length}</button>
       </section> : <p>Saved inputs are unavailable for this attempt.</p>)}
-      {tab === 'court' && !showDraft && editable && history.latest_completed_run_id &&
+      {tab === 'court' && !showDraft && editable && data.review_mode !== 'challenge' && history.latest_completed_run_id &&
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={full}
           onChange={e => setFull(e.target.checked)}/>Recheck every target on the next trial</label>}
       {tab === 'court' && !showDraft && <LiveCourtRoom state={running ? 'ANALYZING' : current.state} caseId={id}
         route={data.review_mode} events={events} review={review} connection={runningId ? connection : ''} archived={archived}
-        onStartCourt={start} isRunning={running}/>}
+        onStartCourt={() => void start()} isRunning={running}/>}
       {tab === 'graph' && (graph ? <>
         <DecisionGraphViewer key={trial?.run_id || current.version} graph={graph} selected={target} review={review}
           onSelect={setTarget} onEvidence={(key,line,snapshot) => { setSource({id:key,line,snapshot}); navigate('evidence'); }}
@@ -331,10 +331,7 @@ function Workspace({id}: {id: string}) {
         trial={trial} canReview={!archived && !running && current.state === 'VERDICT_READY' && trial?.run_id === currentRun?.run_id}
         onEvidence={(key,id,line,snapshot) => {setTarget(key); setSource({id,line,snapshot}); navigate('evidence');}}
         onScenario={trial?.status === 'COMPLETED' && !running ? () => navigate('whatif') : undefined}
-        onChallenge={editable && trial ? () => {
-          navigate('draft');
-          requestAnimationFrame(() => document.getElementById('review-mode')?.focus());
-        } : undefined}
+        challengeScope={scope} onChallenge={editable && confirmed && trial?.status === 'COMPLETED' ? start : undefined}
         record={trial?.record} onInspect={inspect} onReviewSubmitted={() => void refresh()}/>)}
     </div>
     <details className="rounded-xl border border-slate-800 p-4 text-sm">

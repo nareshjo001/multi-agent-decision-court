@@ -19,8 +19,8 @@ Gaps: No peak load comparison yet`;
 
 export function CreateCase() {
   const navigate = useNavigate();
-  const [manual, setManual] = useState(false);
-  const [quick, setQuick] = useState(false);
+  const [manual, setManual] = useState(true);
+  const [quick, setQuick] = useState(true);
   const [raw, setRaw] = useState('');
   const [form, setForm] = useState<FormState>({});
   const [busy, setBusy] = useState(false);
@@ -70,12 +70,12 @@ export function CreateCase() {
   return <main className="mx-auto max-w-4xl space-y-6 px-5 py-10">
     <p className="text-xs uppercase tracking-widest text-indigo-300">Technical decision review</p>
     <h1 className="text-3xl font-bold">What change are you considering?</h1>
-    <p className="text-sm text-slate-400">Save a draft on the application server. You can correct the details, add evidence and choose what the court may examine before starting a trial.</p>
+    <p className="text-sm text-slate-300">Set a target such as p95 latency below 150 ms. Put non-negotiable limits in Hard requirements. Add actual observations as evidence in the draft. Leave unknowns blank.</p>
     <button type="button" className="text-sm text-indigo-300 underline" disabled={busy} onClick={guidedReview}>
       Create guided Redis and index draft with five synthetic sources
     </button>
     <div className="flex flex-wrap gap-2">
-      <button className={quick ? actionStyle : 'rounded-lg bg-slate-800 px-5 py-2 text-sm'}
+      <button aria-pressed={quick} className={quick ? actionStyle : 'rounded-lg bg-slate-800 px-5 py-2 text-sm'}
         onClick={() => {setManual(true); setQuick(true);}}>Quick start</button>{['Narrative', 'Structured fields'].map((mode, i) =>
       <button key={mode} className={!quick && manual === !!i ? actionStyle : 'rounded-lg bg-slate-800 px-5 text-sm'}
         aria-pressed={!quick && manual === !!i} onClick={() => {setQuick(false); setManual(!!i);}}>{mode}</button>)}</div>

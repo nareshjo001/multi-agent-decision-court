@@ -300,7 +300,7 @@ async def test_debate_rejects_wrong_side_or_missing_citation(monkeypatch, invali
 
 
 @pytest.mark.asyncio
-async def test_a15_api_reopens_saved_plan_and_disputes():
+async def test_a15_api_reopens_saved_plan_and_disputes(research_api):
     async with app.router.lifespan_context(app):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             case = restart_case()

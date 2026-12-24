@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.evidence.doc_ingestion import DocumentParser, Rejected, check_text
-from app.schemas.entities import Alternative, Claim, DecisionCase, Requirement
+from app.schemas.entities import Alternative, Challenge, Claim, DecisionCase, Requirement
 
 
 class Draft(BaseModel):
@@ -56,10 +56,11 @@ class Confirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: int
     provider_scope: dict[str, str]
-    allow_live: bool = False
+    allow_live: bool = Field(False, strict=True)
+    challenge: Challenge | None = None
     comparison_priority: Literal["", "latency", "cost", "operational steps"] = ""
     complexity_reason: str = Field("", max_length=240)
-    review_mode: Literal["verified", "assumptions", "critique", "targeted", "full"] = "verified"
+    review_mode: Literal["verified", "challenge", "assumptions", "critique", "targeted", "full"] = "verified"
     included_evidence_ids: list[str]
     edits: Draft = Field(default_factory=Draft)
     claim_sources: list[list[str]] | None = None
@@ -296,6 +297,7 @@ def confirm(case, req, reviewer="local"):
     case.comparison_priority = req.comparison_priority
     case.complexity_reason = req.complexity_reason.strip()
     case.review_mode = req.review_mode
+    case.challenge = None
     case.confirmed = True
     case.intake_version = 2
     case.inferred_fields = []

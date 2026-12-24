@@ -116,7 +116,7 @@ def test_missing_claim_links_do_not_borrow_another_source():
 
 
 @pytest_asyncio.fixture
-async def client():
+async def client(research_api):
     async with app.router.lifespan_context(app):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
             yield http
