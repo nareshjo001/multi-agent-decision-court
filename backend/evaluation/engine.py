@@ -119,7 +119,7 @@ def checked(p, raw, local):
 
 
 async def evaluate(p, method, wallet, token=None, *, omit=None, replay=None, prior=None):
-    if method not in "ABDEL" or len(method) != 1 or (omit and omit not in ROLES):
+    if method not in ("A", "B", "D", "E", "L", "assumptions", "critique") or (omit and omit not in ROLES):
         raise ValueError("Unknown method or optional role")
     if settings.ACCESS_MODE != "local" or settings.LLM_ALLOW_FALLBACK:
         raise ValueError("Use local mode without fallback")
@@ -131,7 +131,8 @@ async def evaluate(p, method, wallet, token=None, *, omit=None, replay=None, pri
     trial = GeminiTrial if gemini else OpenAITrial
     backend = trial(model, token) if token else Simulation(model)
     case = as_case(p)
-    case.review_mode = dict(A="verified", B="verified", L="verified", D="targeted", E="full")[method]
+    case.review_mode = dict(A="verified", B="verified", L="verified", D="targeted", E="full",
+                            assumptions="assumptions", critique="critique")[method]
     result = dict(case=key(p), method=method, omit=omit, answer=None, advice=[], roles={},
                   proposed=None, status="failed", calls=[])
     state = None
@@ -175,6 +176,7 @@ async def evaluate(p, method, wallet, token=None, *, omit=None, replay=None, pri
                     result["disputes"] = [dict(objection=d["objection"], response=d["response"],
                                                concession=d["concession"]) for d in state["disputes"]]
                     result["opinions"] = state["opinions"]
+                    result["suggestions"] = state["suggestions"]
                     if "judge" in client.answers and roles["judge"]["status"] == "complete":
                         parsed = json.loads(extract_json_candidate(client.answers["judge"].content))
                         result["judge_draft"] = parsed["verdict"]
