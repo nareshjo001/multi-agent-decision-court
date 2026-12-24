@@ -2,6 +2,19 @@
 
 This is a separate command-line experiment for Python 3.12. Run in a clean copy of the published application with the evaluation package present, using the app's existing backend dependencies. No interactive app server or persistent case database is needed. Use a dedicated process because the experiment temporarily patches review roles and configuration. Do not import its runner into the web server.
 
+## Which result answers which question?
+
+The product starts with a local verified decision. For current regression use the repository-root command below. It requires no provider key. The release fixtures are developer-authored examples, including paraphrases and irrelevant evidence. They exercise known examples and do not estimate general accuracy.
+
+~~~powershell
+.\.venv\Scripts\python.exe -m pytest -q backend/tests/test_phase21.py backend/tests/test_phase22.py backend/tests/test_phase23.py
+~~~
+
+- The original Phase 20 Gemini screen used 24 synthetic decisions. It compared a specific prompt and model under the historical routes. It did not test ChatGPT or isolate how much the graph helped.
+- A separate blind AI review rated displayed outputs. The reviewers shared a model family. Those judgments informed the design and cannot stand in for human validation.
+- The current verified route retains local objections. The only ordinary optional route is a single confirmed target with at most one attempt. Its quality and latency with live providers remain open. No agent has qualified for automatic use.
+- For the archived Phase 20 comparison use revision `6ac3721`, the original frozen inputs and a separate output directory. A fresh freeze on another revision defines a different experiment. Do not change earlier hashes, answer keys or approvals. The instructions below document historical research. Commands that contact a provider are outside local acceptance.
+
 ## Phase 20 offline comparison
 
 Use Python 3.12 in the backend directory of the clean, reviewed snapshot. Choose two new, private directories in the assigned task workspace. Do not reuse a previous run's folder.
@@ -13,7 +26,7 @@ python -B -m evaluation.phase20 --frozen "$task\frozen" --out "$task\rehearsal"
 
 The first command fixes the 24 synthetic inputs, private expectations, scoring, prompt, quota, code and route definitions before a result exists. The second checks the stored hashes, blocks socket connections and exercises the non-demo schemas with simulated replies. There is no live switch. Preserve the original artifacts. A changed key or rubric requires a different benchmark version. The code fingerprint includes application and evaluation Python files. Use the isolated copy when unrelated working edits exist.
 
-Phase 20 uses A for a single prompt, B for the actual verified default with local disputes, C for assumptions, D for a single relevant technical critique and E for full review. C0, D0 and E0 keep each route's local work and suppress model advice. Earlier phase letters retain their old meanings in their own commands. Keep skipped cases in overall totals and report eligibility separately. Treat all fixture responses and the mechanics-only repetitions as plumbing checks. Only B can be evaluated as a real local decision here.
+Phase 20 uses A for a single prompt, B for the verified local reviewer with its local disputes (internal method `L`), C for assumptions, D for a single relevant technical critique and E for full review. C0, D0 and E0 keep each route's local work and suppress model advice. Earlier phase letters retain their old meanings in their own commands. Keep skipped cases in overall totals and report eligibility separately. Treat all fixture responses and the mechanics-only repetitions as plumbing checks. Only B can be evaluated as a real local decision here.
 
 Give a reviewer only checked, anonymized cards and the public instructions. Keep private-key.json, private-map.json, progress.json and screen.json private. Review generated text for identifying clues. Score by the frozen rules. The Python helpers in value20 validate returned cards, identify possible additions, select a candidate from independently attributed findings and assess repeated, matched comparisons. There is no automatic promotion or human score before independent review.
 

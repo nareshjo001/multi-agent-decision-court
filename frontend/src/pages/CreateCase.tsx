@@ -71,6 +71,14 @@ export function CreateCase() {
     <p className="text-xs uppercase tracking-widest text-indigo-300">Technical decision review</p>
     <h1 className="text-3xl font-bold">What change are you considering?</h1>
     <p className="text-sm text-slate-300">Set a target such as p95 latency below 150 ms. Put non-negotiable limits in Hard requirements. Add actual observations as evidence in the draft. Leave unknowns blank.</p>
+    <details className="space-y-2 rounded-xl border border-slate-700 p-4 text-sm text-slate-300">
+      <summary className="cursor-pointer font-semibold text-indigo-200">How to review a decision and protect your data</summary>
+      <p>Use synthetic data. Drafts and uploads go to the application server. On a local demo, anyone with access acts as the same reviewer.</p>
+      <p>Add measurements, include the relevant excerpts and confirm. Open the decision to see the winner or the reason to wait. Follow its evidence link or inspect the graph.</p>
+      <p>What changed simulates one change locally. Adopting it creates a draft. New proof needs an approved measurement.</p>
+      <p>Ordinary reviews make no model calls. An optional live challenge can send the displayed inputs and selected line to the named provider once. Demo advice is simulated. You decide whether to act on it.</p>
+      <p>Record your decision separately. Download the Markdown record and open it in a text editor. Run history reopens the saved review.</p>
+    </details>
     <button type="button" className="text-sm text-indigo-300 underline" disabled={busy} onClick={guidedReview}>
       Create guided Redis and index draft with five synthetic sources
     </button>

@@ -83,6 +83,10 @@ async function exercise(page) {
   const scope = (await get('/health')).provider_scope;
   assert.equal(scope.mode, 'DEMO');
   await page.goto(origin + '/create');
+  const help = page.getByText('How to review a decision and protect your data');
+  await help.press('Enter');
+  await visible('Ordinary reviews make no model calls');
+  await help.press('Enter');
   await page.getByLabel('Problem or symptom').fill('Peak latency');
   await page.getByLabel('Proposed change').fill('Scale workers');
   await page.getByLabel('Target metric and value').fill('p95 latency < 200 ms');
@@ -410,6 +414,8 @@ async function exercise(page) {
   console.log('PASS narrow keyboard evidence link, opt-in advice and human decision export');
 
   await page.setViewportSize({width:1440,height:960});
+  const trace = process.env.COURT_HISTORY_TRACE;
+  if (trace) await page.context().tracing.start({screenshots:true, snapshots:true});
   const history = await post('/cases', {data: {
     problem:'Measure local review history', proposed_decision:'Check budget', claims:['Cost <= 12']
   }});
@@ -419,24 +425,29 @@ async function exercise(page) {
   for (let count=1; count<=100; count++) {
     const latest = await post(historyPath + '/court/start');
     if (![1,10,100].includes(count)) continue;
-    const requests = [];
-    const listen = req => {
-      if (new URL(req.url()).pathname.startsWith('/api' + historyPath)) requests.push(new URL(req.url()).pathname);
-    };
-    page.on('request', listen);
-    const start = Date.now();
-    await page.goto(origin + historyPath);
-    await button('Decision').click();
-    await visible('Evidence checks and review history');
-    page.off('request', listen);
-    const details = requests.filter(url => url.includes('/runs/'));
-    console.log('History', count, 'runs, load to decision', Date.now()-start, 'ms, case requests',
-      requests.length, 'detail requests', details.length);
-    assert.deepEqual(details, ['/api' + historyPath + '/runs/' + latest.run_id]);
-    assert.equal(requests.length, new Set(requests).size);
+    // Optional repeated samples for the offline release check. Only this synthetic worker is traced.
+    for (let sample = 0; sample < (trace ? 3 : 1); sample++) {
+      const requests = [];
+      const listen = req => {
+        if (new URL(req.url()).pathname.startsWith('/api' + historyPath)) requests.push(new URL(req.url()).pathname);
+      };
+      page.on('request', listen);
+      const start = Date.now();
+      await page.goto(origin + historyPath);
+      await button('Decision').click();
+      await visible('Evidence checks and review history');
+      page.off('request', listen);
+      const details = requests.filter(url => url.includes('/runs/'));
+      console.log('History', count, 'runs, load to decision', Date.now()-start, 'ms, case requests',
+        requests.length, 'detail requests', details.length);
+      assert.deepEqual(details, ['/api' + historyPath + '/runs/' + latest.run_id]);
+      assert.equal(requests.length, new Set(requests).size);
+      assert.equal(requests.length, 3);
+    }
     if (count === 100) await button('Older runs').click();
   }
   assert.deepEqual(errors, []);
+  if (trace) await page.context().tracing.stop({path:trace});
   console.log('PASS wide history loads, one selected snapshot per visit');
   // Optional evidence for a synthetic demonstration. Never read existing user cases.
   if (process.env.COURT_DEMO_OUTPUT) {

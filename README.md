@@ -32,7 +32,7 @@ npm run build
 npm test
 ~~~
 
-Pytest sets the mock provider and an in-memory database before loading the application, blocks external HTTP transports and refuses conflicting settings. Storage and recovery tests use disposable files. The second command prints per-case measurements, including failures, roles, estimates and timings. It reruns a subset of the first command. The build runs TypeScript and produces a Vite bundle. The browser test launches its own temporary SQLite worker and Vite server, runs two synthetic reviews, tests a tighter limit, restarts the worker and checks the saved records. It defaults to installed Edge. Set COURT_BROWSER to chrome to select installed Chrome instead.
+Pytest sets the mock provider and an in-memory database before loading the application, blocks external HTTP transports and refuses conflicting settings. Storage and recovery tests use disposable files. The second command prints per-case measurements, including failures, roles, estimates and timings. It reruns a subset of the first command. The build runs TypeScript and produces a Vite bundle. The browser test launches its own temporary SQLite worker and Vite server. It checks keyboard intake, a tighter limit, scenario adoption, a fresh measurement, a simulated challenge, separate human review, worker restarts and saved histories of up to 100 runs. To capture the synthetic history trace, set COURT_HISTORY_TRACE to a new absolute ZIP path in your private test folder before npm test. It defaults to installed Edge. Set COURT_BROWSER to chrome to select installed Chrome instead.
 
 ### Run interactively
 
@@ -51,16 +51,30 @@ Set-Location frontend
 npm run dev -- --host 127.0.0.1 --strictPort
 ~~~
 
-Open [the workspace](http://127.0.0.1:5173). Check [health](http://127.0.0.1:8000/api/health) and the **DEMO** banner. No model key or environment file is required. Outside tests, existing environment files can affect settings. A live provider can send confirmed case text and selected evidence off the machine. Only use an explicitly authorized provider and inputs. The controlled evaluation uses simulated responses throughout.
+Open [the workspace](http://127.0.0.1:5173). Check [health](http://127.0.0.1:8000/api/health) and the **DEMO** banner. No model key or environment file is required. Outside tests, existing environment files can affect settings. A live provider can send confirmed case text and selected evidence off the machine. Only use an explicitly authorized provider and inputs. The offline rehearsal uses simulated responses. The separate research CLI also has live commands requiring their own explicit authorization.
+
+### Data boundaries
+
+In the default mock setup, your browser sends the draft, approved and unapproved uploads and review actions to the local server. It stores case versions in the SQLite file. Only included excerpts enter the review. Anyone able to use this local API acts as the same demo user. Keep it on loopback and run a single worker. In shared mode data travels to the configured server and authorized reviewers can receive the summary and explicitly shared evidence. Shared mode requires mock processing. See the restrictions below.
+
+The ordinary review, graph, saved history, exports and What-If make zero model requests. After a local review with a live provider configured, an explicitly approved challenge may send the target ID, kind and statement, group, workload, chosen excerpt with reference or missing-evidence marker, and instructions and response format to the displayed destination. Approval covers one attempt. Check the text for confidential information. Cancel before confirming to send nothing. Exported Markdown is a separate copy under your control. Treat it as sensitive and open it in a text editor.
 
 ## How to try a review
 
 1. Create a decision case. Review the extracted or manual fields, split claims and requirements onto separate lines, and correct the draft. A claim is a statement about the proposal. A hard requirement sets a limit for every option.
 2. In Evidence & Documents, preview a selected file, pasted excerpt or measurement. Include the workload, environment, time window, method, units, observation date and percentile where applicable. Approve the excerpts in the draft and review the links before confirming.
-3. Start the local review. Open the recommendation, measured lines, simpler options and next test. Expand the checks or inspect a dependency in the graph. A missing measurement remains unknown.
+3. Choose **Confirm and open court**, then **Review decision**. Open the recommendation, measured lines, simpler options and next test. Expand the checks or inspect a dependency in the graph. A missing measurement remains unknown.
 4. Edit or replace evidence in a new version. The next trial searches the approved excerpts again and can reuse unchanged verified checks. Comparisons and final policy run again. A full recheck is available in the courtroom.
 5. What-If changes one reviewed limit, numeric workload, assumption or evidence availability at a time. A separate claim keeps its own threshold. Adopting a scenario creates an unconfirmed draft. Run history preserves the original review.
 6. Record the human decision and download the Markdown architecture decision record for the selected completed trial. A later human decision adds review history to the export. A scenario report is hypothetical. A failed trial cannot be signed off.
+
+### Read the result and try a change
+
+- **Justified** means the measured proposal clears the checked constraints and has a demonstrated reason to change. **Simpler alternative available** names the option that qualified with less operating effort. **Not justified as submitted** means the proposal failed. **Insufficient evidence** or an unresolved comparison calls for more evidence or an explicit priority. Read any conditions attached to a recommendation.
+- Select **View evidence** or **Trace in graph** to inspect the saved quote, line and revision. Excluded readings explain a gap. A scope note about a shared resource cannot establish throughput. Expand the checks for source details, dispute responses and skipped steps.
+- Use **Test a change locally** to adjust one input. Confirm and compare the selected option, affected checks and remaining uncertainty. A simulated workload does not predict latency. **Adopt as a new draft** requires approval again. To obtain new proof, add an independently measured excerpt in Evidence & Documents.
+- For an eligible target, select **Choose an optional challenge**. Select one dependency or reasoning claim, enter the affected group and select a line or indicate missing evidence. Check the preview and confirm. Demo responses are canned examples. Use new evidence to resolve a question. The advice selector alone cannot record a decision.
+- Under **Human decision**, choose an action and add notes. A modification or rejection requires an explanation. Accepting a hold acknowledges missing proof. Save the full record with **Download Markdown ADR**. Reopen the file locally in a text editor. To inspect the interactive source trail again, restart with the same database and select the version in **Run history**. There is no Markdown reimport.
 
 ## What the checks mean
 
@@ -79,7 +93,7 @@ The reader accepts selected PDF, DOCX, text, log, JSON, code and configuration e
 
 ## Reviewing a change
 
-Use Quick start for a short draft, or create the guided Redis and index example. The example saves five synthetic excerpts. Select the first three and confirm. The Redis test is at the wrong load. Add the last two to the next confirmed version to see the simpler index. Under What changed, set the hard latency limit to 100 ms. The claim retains its original limit.
+Use Quick start for a short draft, or create the guided Redis and index example. The example saves five synthetic excerpts. Select the first three and confirm. The Redis test is at the wrong load. Add the last two to the next confirmed version to see the simpler index. Under What changed, set the hard latency limit to 100 ms. The claim retains its original limit. When you add measured results for a new workload, confirm only the excerpts that apply to the new comparison. Keeping a rehearsal beside a peak test can leave a scope conflict. The old trial keeps its original evidence. Never discard an adverse reading that applies to the same conditions.
 
 Product routing `focused-v1` saves the route in each review and its replay fingerprint. Confirm `verified` for a local review with no model calls. What-If is always local. Only a completed review can open a challenge. Choose one open dependency or reasoning claim, an affected group and one approved source line or explicit missing evidence. Confirm the preview again after any change. A live challenge allows one outbound attempt with no retry or fallback. Demo advice is simulated locally. A failed challenge leaves the verified result available in history. A suggestion cannot change proof or sign off a decision.
 
@@ -97,6 +111,12 @@ The API rejects experimental multi-role requests by default. Historical reports 
 - A measured simpler option can win when it meets every checked limit, demonstrably reduces operating steps and addresses a comparable baseline failure, even if the proposal lacks matched latency or freshness data. The missing proposal results remain visible. A hard breach still blocks approval.
 - SQLite stores versions, trials, scenarios, audit events and human decisions. Event replay supports reconnects. The Markdown record includes source references and limitations. Hashes and the event log support inspection but cannot prove the truth of the input.
 - The benchmark compares retrieval methods, a single prompt, a rules-only control, specialist routing and selective versus full reruns. A canned mock answer cannot establish accuracy, savings or superiority over another assistant.
+
+### Architecture and recovery
+
+React sends versioned requests to FastAPI. SQLite stores the draft and immutable run inputs. The server filters approved source snapshots, then builds a graph linking requirements, claims and dependencies to measured lines. Verification runs before option comparison and policy. A focused note runs only after that policy. The saved graph, events, decision record and optional human review belong to a run ID. A What-If carries its own baseline. A selective rerun can reuse unchanged checks, while a full recheck runs all targets. Both recompute the decision.
+
+If a browser disconnects, reopen the case and check its saved status and event history before starting again. After a worker restart inspect incomplete attempts in Run history. Reconfirm a local draft when necessary. Treat any interrupted live request as potentially sent. No automatic retry is authorized. Preserve the old database and its sidecars before changing versions. Use a fresh synthetic store for troubleshooting and test recovery on a separate copy.
 
 ## Restricted shared mode
 
