@@ -53,9 +53,18 @@ export function DraftFields({ form, change, inferred = [], compact = false, addi
   </div>;
 }
 
+export function routeDescription(route = 'verified') {
+  const requests: Record<string, string> = {
+    assumptions: 'One assumption challenge', critique: 'One technical critique',
+    targeted: 'Up to four specialist requests', full: 'Up to five requests including a second opinion',
+  };
+  return requests[route] ? requests[route] + ' per trial when applicable. Retries can add calls and delay. Advice cannot change verified facts.'
+    : 'Local verification only. No model calls. The graph and What-If remain available.';
+}
+
 export function ProviderBanner({ scope }: {scope: ProviderScope}) {
   return <div className="rounded-xl border border-amber-400/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-200 break-words">
-    <strong>{scope.mode === 'DEMO' ? 'DEMO · Simulated output' : 'LIVE · External processing'}</strong>
+    <strong>{scope.mode === 'DEMO' ? 'DEMO · Simulated output' : 'LIVE provider configured'}</strong>
     <span className="ml-3">{scope.provider} / {scope.model}{scope.fallback && ' (permitted fallback ' + scope.fallback + ')'} · {scope.destination}</span>
     <p className="mt-1 text-xs">Only confirmed decision fields and selected excerpts enter the review. The server stores drafts and history. Assigned reviewers see a summary and any evidence you explicitly share. Check any wording copied into the fields.</p>
   </div>;
@@ -95,12 +104,13 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
   }
   const [priority, setPriority] = useState(d.comparison_priority || '');
   const [complexity, setComplexity] = useState(d.complexity_reason || '');
-  const [route, setRoute] = useState(d.review_mode || 'verified');
+  const [choice, setRoute] = useState('verified');
   const [consent, setConsent] = useState(false);
   const version = useRef(item.version);
   useEffect(() => {
     if (version.current === item.version) return;
     version.current = item.version;
+    setRoute('verified');
     setConsent(false);
     if (d.confirmed) {
       setForm(fromDraft(d));
@@ -120,6 +130,13 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const claims = splitLines(form.claims);
+  const causal = claims.some(c => /\b(because|therefore|causes?|guarantees?|improves?|faster|reduces?|scales?|always)\b/i.test(c));
+  const scaling = claims.some(c => /\b(linear(?:ly)?|scalability|scal(?:e|es|ing)|amdahl|little's law|consensus)\b/i.test(c));
+  const assumptions = causal || d.assumptions.length > 0 || splitLines(form.assumptions).length > 0;
+  const route = (choice === 'assumptions' && !assumptions) || (choice === 'critique' && !causal && !scaling)
+    ? 'verified' : choice;
+  const original = fromDraft(d);
+  const changed = (Object.keys(labels) as Key[]).filter(k => (form[k] || '') !== (original[k] || ''));
   const selected = d.evidence.filter(e => included.includes(e.evidence_id));
 
   async function confirm(event: React.FormEvent) {
@@ -138,7 +155,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
           return edit?.action ? [{assumption_id, action: edit.action, reason: edit.reason,
             evidence_id: edit.evidence_id, line: edit.line}] : [];
         }),
-        provider_scope: scope, allow_live: consent, review_mode: route,
+        provider_scope: scope, allow_live: route !== 'verified' && consent, review_mode: route,
         comparison_priority: priority, complexity_reason: complexity,
         claim_sources: claims.map((_, i) => (links[i] ?? []).filter(id => included.includes(id))),
       });
@@ -162,7 +179,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       <summary className="cursor-pointer font-medium text-indigo-200">How the court checks a limit</summary>
       <p className="mt-3">Use one limit per line. For example, enter <code>Cost &lt;= 10</code> as a hard requirement and add <code>Cost = 11</code> as evidence. This blocks approval.</p>
       <p className="mt-3">For <code>p95 latency &lt;= 200 ms</code>, add a measurement with the same workload, units and percentile. Link it to the claim below. On separate lines, enter <code>Current | p95 latency = 250 ms</code> and <code>p95 latency = 180 ms</code>.</p>
-      <p className="mt-3">This bounded check covers cost, latency, staleness, throughput, restart survival and operational steps. For immediate freshness, use <code>Staleness &lt;= 0 ms</code> with a dated measurement, workload, environment, time window and test method. Label alternative readings with their exact option name followed by a vertical bar. Unmatched text stays unverified.</p>
+      <p className="mt-3">This bounded check covers cost (including explicit support or transfer scope), latency, staleness, age, replica lag, throughput, restart survival, duplicate charges, prior reader failures and operational steps. Use whole numbers for incident counts. For immediate freshness, use <code>Staleness &lt;= 0 ms</code> with a dated measurement, workload, environment, time window and test method. Label alternative readings with their exact option name followed by a vertical bar. Unmatched text stays unverified.</p>
     </details>
     {d.title === 'Guided review · Redis or index' && <aside className="rounded-lg bg-indigo-950 p-4 text-sm">
       First include the baseline, Redis and operations excerpts. Check the load mismatch.
@@ -280,15 +297,25 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
           onChange={e => {setComplexity(e.target.value); setConsent(false);}}/>
       </label>
     </details>
+    <p className="text-sm text-slate-300">Changes since opening this version · {[
+      ...changed.map(k => labels[k]), ...Object.keys(proof).map(id => 'Dependency ' + id),
+      ...(priority !== (d.comparison_priority || '') || complexity !== (d.complexity_reason || '') ? ['Comparison'] : []),
+      ...(JSON.stringify(included) !== JSON.stringify(d.included_evidence_ids) ? ['Included evidence'] : []),
+      ...(JSON.stringify(links) !== JSON.stringify(d.claims.map(c => c.source_evidence_ids ?? [])) ? ['Claim links'] : []),
+    ].join(' · ') || 'No edits'}</p>
     <label className="block text-sm">Review mode
-      <select className={inputStyle} value={route} onChange={e => {setRoute(e.target.value); setConsent(false);}}>
+      <select id="review-mode" className={inputStyle} value={route} onChange={e => {setRoute(e.target.value); setConsent(false);}}>
         <option value="verified">Verified checks · no model calls</option>
+        {assumptions && <option value="assumptions">Challenge assumptions · dependency or causal claim</option>}
+        {(scaling || causal) && <option value="critique">Technical critique · {scaling ? 'scaling' : 'causal reasoning'}</option>}
         <option value="targeted">Experimental · targeted advice for unresolved questions</option>
         <option value="full">Experimental · full court with advisory judge</option>
       </select>
     </label>
-    {scope.mode === 'LIVE' && <label className="flex items-center gap-2 text-sm"><input type="checkbox" required checked={consent}
-      onChange={ev => setConsent(ev.target.checked)}/>Allow this provider to process these fields and selected excerpts for this version, including retries and What-If.</label>}
+    <p role="status" className="text-sm text-indigo-200">{routeDescription(route)}
+      {route !== 'verified' && ' Experimental. Choose verified checks for local review. What-If stays local.'}</p>
+    {scope.mode === 'LIVE' && route !== 'verified' && <label className="flex items-center gap-2 text-sm"><input type="checkbox" required checked={consent}
+      onChange={ev => setConsent(ev.target.checked)}/>Allow this provider to process these fields and selected excerpts for this version, including retries and repeat trials.</label>}
     {error && <p role="alert" className="text-rose-300">{String(error)}</p>}
     <button disabled={busy} className={actionStyle}>{busy ? 'Saving…' : 'Confirm and open court'}</button>
   </form>;

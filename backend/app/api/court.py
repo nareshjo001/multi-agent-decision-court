@@ -441,7 +441,7 @@ async def run_what_if_scenario(case_id: str, req: WhatIfRequest, db: AsyncSessio
     if not run:
         raise HTTPException(409, "Review the current case before running a scenario.")
     original = DecisionCase.model_validate_json(run.input_json)
-    scope = require_scope(original)
+    require_scope(original)
     if req.condition or req.variable_changed or not req.confirmed:
         return JSONResponse(status_code=422, content={
             "run_id": run.run_id,
@@ -449,10 +449,13 @@ async def run_what_if_scenario(case_id: str, req: WhatIfRequest, db: AsyncSessio
         })
     if not original.confirmed or (req.run_id, req.version) != (run.run_id, run.version):
         raise HTTPException(409, "Select the latest completed review of a confirmed draft.")
-    if scope["mode"] == "LIVE" and not req.allow_live:
-        raise HTTPException(409, "Confirm live processing for this scenario.")
     try:
-        decision, provider = for_review(apply_change(original, req))
+        changed = apply_change(original, req)
+        # A scenario is a local recomputation unless the caller explicitly requests
+        # the already approved optional route for that version.
+        if not req.allow_live:
+            changed.review_mode = "verified"
+        decision, provider = for_review(changed)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     scenario_id = generate_id("SCENARIO")

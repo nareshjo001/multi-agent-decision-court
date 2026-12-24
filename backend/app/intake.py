@@ -59,7 +59,7 @@ class Confirmation(BaseModel):
     allow_live: bool = False
     comparison_priority: Literal["", "latency", "cost", "operational steps"] = ""
     complexity_reason: str = Field("", max_length=240)
-    review_mode: Literal["verified", "targeted", "full"] = "verified"
+    review_mode: Literal["verified", "assumptions", "critique", "targeted", "full"] = "verified"
     included_evidence_ids: list[str]
     edits: Draft = Field(default_factory=Draft)
     claim_sources: list[list[str]] | None = None

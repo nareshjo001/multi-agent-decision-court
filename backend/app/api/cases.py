@@ -131,7 +131,9 @@ async def confirm_draft(case_id: str, req: Confirmation, db: AsyncSession = Depe
     scope = describe()
     if req.version != case.version or req.provider_scope != scope:
         raise HTTPException(409, "Draft or provider changed. Refresh before confirming.")
-    if scope["mode"] == "LIVE" and not req.allow_live:
+    # Legacy callers without an explicit local route still require live permission.
+    local_only = req.review_mode == "verified" and "review_mode" in req.model_fields_set
+    if scope["mode"] == "LIVE" and not local_only and not req.allow_live:
         raise HTTPException(409, "Explicit permission for live processing is required.")
     # Older unconfirmed drafts may predate the confirmed_once marker. Recover
     # obligations only from this case's last confirmed snapshot, without editing it.

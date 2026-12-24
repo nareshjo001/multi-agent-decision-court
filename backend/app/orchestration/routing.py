@@ -1,5 +1,6 @@
 """Plan and execute a single confirmed technical review. Only verified local checks may carry over."""
 import asyncio
+from time import perf_counter
 from datetime import datetime, timezone
 import re
 
@@ -102,6 +103,7 @@ class ReviewPlan:
             return None
         async with self.limit:
             task["status"] = "running"
+            started = perf_counter()
             self.progress("ROLE", "Started " + role.replace("_", " "), role)
             try:
                 result = (await asyncio.wait_for(action(), settings.LLM_TIMEOUT_SECONDS)
@@ -112,6 +114,7 @@ class ReviewPlan:
                 self.fail(role, exc)
                 return None
             finally:
+                task["elapsed_ms"] = round((perf_counter() - started) * 1000, 2)
                 self.progress("ROLE", role.replace("_", " ") + " · " + task["status"], role)
 
     async def verify(self):
@@ -172,7 +175,7 @@ class ReviewPlan:
         self.add("alternative_generator", self.targets + [a.alt_id for a in case.alternatives],
                  "Compare baseline, least change and proposal using measured effort.", prerequisites)
         self.contested = priorities(review)
-        if self.mode == "verified":
+        if self.mode not in {"targeted", "full"}:
             # Present focused local challenges only when a check is actually contested.
             self.contested = [row for row in self.contested if row["conflict"] or row["gaps"]
                               or row["status"] in ("UNSATISFIED", "CONTRADICTED")]
@@ -191,10 +194,14 @@ class ReviewPlan:
                  prerequisites, optional=True)
         self.add("sensitivity", ids, "Suggest follow-up tests only." if ids else "No disputed condition to vary.",
                  ["policy"], optional=True, skip=not ids)
-        for role in ("assumption_auditor", "logic_analyst", "theory_analyst", "judge", "sensitivity"):
+        # Explicit allow-list. Unknown or historical modes never enable a model.
+        roles = ("assumption_auditor", "logic_analyst", "theory_analyst", "sensitivity", "judge")
+        critique = "theory_analyst" if theories else "logic_analyst"
+        enabled = {"assumptions": ("assumption_auditor",), "critique": (critique,),
+                   "targeted": roles[:-1], "full": roles}.get(self.mode, ())
+        for role in roles:
             task = self.tasks[role]
-            if task["status"] == "planned" and (self.mode == "verified" or
-                    (self.mode == "targeted" and role == "judge")):
+            if task["status"] == "planned" and role not in enabled:
                 task.update(status="skipped", reason="Optional advice disabled for this route.",
                             effect="Verified local checks retained.")
 
@@ -213,8 +220,13 @@ class ReviewPlan:
                                               self.review.claims, self.review.proposal, case.proposed_decision)
 
         batches = await asyncio.gather(*(self.run(role, lambda r=role: collect(r, *jobs[r])) for role in jobs))
+        seen = set()
         for role, batch in zip(jobs, batches):
             for target, text in batch or []:
+                signature = (target, " ".join(text.casefold().split()))
+                if signature in seen:
+                    continue
+                seen.add(signature)
                 self.court["opinions"].append(dict(role=role, target=target, status="UNVERIFIED", text=text))
                 self.note(role, target, text, "UNVERIFIED")
         for item in self.review.obligations:
@@ -306,7 +318,9 @@ class ReviewPlan:
                 self.fail("judge", ValueError())
             verdict = Verdict(case_id=case.case_id)
         else:
-            verdict = result[0]
+            # Do not leak a judge's other generated fields into the verified record.
+            draft = result[0]
+            verdict = Verdict(case_id=case.case_id, verdict=draft.verdict)
         # Only the local policy can produce the published outcome.
         self.tasks["policy"]["status"] = "running"
         review.decide(verdict)
@@ -320,7 +334,7 @@ class ReviewPlan:
             suggested = await self.run("sensitivity", lambda: engine.run_sensitivity_analysis(
                 case.model_copy(deep=True), verdict.model_copy(deep=True)))
             if suggested:
-                self.court["suggestions"] = [s.condition_tested for s in suggested[0].scenarios]
+                self.court["suggestions"] = list(dict.fromkeys(s.condition_tested for s in suggested[0].scenarios))
         self.finish()
         from app.decision_graph.incremental_engine import finish
         for role, task in self.tasks.items():

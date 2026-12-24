@@ -83,7 +83,9 @@ function Workspace({id}: {id: string}) {
   }, [id]);
 
   useEffect(() => {
-    void refresh(choice);
+    // Skip obsolete mounts before starting history, audit and snapshot requests.
+    const active = ++generation.current;
+    queueMicrotask(() => { if (active === generation.current) void refresh(choice); });
     return () => { ++generation.current; };
   }, [choice, refresh]);
 
@@ -301,7 +303,7 @@ function Workspace({id}: {id: string}) {
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={full}
           onChange={e => setFull(e.target.checked)}/>Recheck every target on the next trial</label>}
       {tab === 'court' && !showDraft && <LiveCourtRoom state={running ? 'ANALYZING' : current.state} caseId={id}
-        events={events} review={review} connection={runningId ? connection : ''} archived={archived}
+        route={data.review_mode} events={events} review={review} connection={runningId ? connection : ''} archived={archived}
         onStartCourt={start} isRunning={running}/>}
       {tab === 'graph' && (graph ? <>
         <DecisionGraphViewer key={trial?.run_id || current.version} graph={graph} selected={target} review={review}
@@ -327,6 +329,12 @@ function Workspace({id}: {id: string}) {
         <ReviewTrace review={snapshot.review} onInspect={inspect}/>
       </> : <VerdictDashboard key={trial?.run_id ?? choice} caseId={id} verdict={verdict || null}
         trial={trial} canReview={!archived && !running && current.state === 'VERDICT_READY' && trial?.run_id === currentRun?.run_id}
+        onEvidence={(key,id,line) => {setTarget(key); setSource({id,line}); navigate('evidence');}}
+        onScenario={trial?.status === 'COMPLETED' && !running ? () => navigate('whatif') : undefined}
+        onChallenge={editable && trial ? () => {
+          navigate('draft');
+          requestAnimationFrame(() => document.getElementById('review-mode')?.focus());
+        } : undefined}
         record={trial?.record} onInspect={inspect} onReviewSubmitted={() => void refresh()}/>)}
     </div>
     <details className="rounded-xl border border-slate-800 p-4 text-sm">

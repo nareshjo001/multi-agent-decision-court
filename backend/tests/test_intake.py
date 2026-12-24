@@ -211,6 +211,33 @@ async def test_aggregate_and_formats(client, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_explicit_local_review_with_live_configuration(client, monkeypatch):
+    calls = []
+
+    class Offline:
+        model_name = "disconnected"
+        base_url = "https://model.invalid/review"
+
+        async def generate_text(self, **kwargs):
+            calls.append(True)
+            raise TimeoutError()
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "custom")
+    monkeypatch.setattr(provider_scope, "get_llm_provider", Offline)
+    path = await create(client, {**CHANGE, "claims": ["Cache improves latency"]})
+    data = await approval(client, path)
+    for mode in ("assumptions", "critique", "targeted", "full"):
+        denied = await client.post(path + "/confirm", json=dict(data, review_mode=mode))
+        assert denied.status_code == 409
+    allowed = await client.post(path + "/confirm", json=dict(data, review_mode="verified"))
+    assert allowed.status_code == 200
+    result = await client.post(path + "/court/start")
+    assert result.status_code == 200
+    assert result.json()["verdict"]["review"]["calls"] == []
+    assert calls == []
+
+
+@pytest.mark.asyncio
 async def test_a06_recording_provider(client, monkeypatch, tmp_path):
     calls = []
 

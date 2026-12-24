@@ -217,11 +217,19 @@ def draft_adr(case, verdict):
     review = verdict.review
     scope = case.provider_scope
     mode = "DEMO - simulated court" if scope.get("mode") == "DEMO" else scope.get("mode", "Local")
+    if review.get("route") == "verified":
+        mode += " · local checks only"
+    rejected = review["outcome"] == "NOT_JUSTIFIED"
+    option = review.get("selected_option") or "Proposal"
+    readings = [f"- {row['label']} · {ref['reason']} {ref['evidence_id']} line {ref['location']['quote_line']} · {ref['quote']}"
+                for row in review["checks"] if not row["conflict"] for ref in row["citations"]
+                if ref["option"] == option and ((row["hard"] and not ref["meets"]) if rejected else ref["meets"])]
     lines = [
         f"> **{mode}** | {scope.get('model', '')} | {scope.get('destination', '')}",
         f"# Draft Architecture Decision Record — {case.title}",
         f"Case {case.case_id} · Version {case.version} · Run {review['run_id']}",
         "## Decision at a glance", f"**{review['label']}**", review["reason"],
+        *readings[:3],
         "Strongest objection — " + review["objection"],
         "Next test — " + review["next_check"], "Reopen when — " + review["reversal"],
         *["- " + gap for gap in review["unknowns"][:3]],
@@ -274,10 +282,11 @@ def draft_adr(case, verdict):
         lines.append("Excluded material cannot substantiate this decision.")
         lines.extend("- " + item for item in case.exclusions)
     if review.get("tasks"):
-        lines.append("## Review plan")
+        lines.extend(["## Review plan", "Mode — " + review.get("route", "historical")])
         for role, task in review["tasks"].items():
             level = "required" if task["required"] else "optional"
-            lines.append(f"- {role} · {level} · {task['status']} · {task['reason']} {task['effect']}")
+            duration = f" · {task['elapsed_ms']} ms" if "elapsed_ms" in task else ""
+            lines.append(f"- {role} · {level} · {task['status']}{duration} · {task['reason']} {task['effect']}")
             lines.append("  - Targets " + ", ".join(task["targets"]) + " · Prerequisites "
                          + (", ".join(task["requires"]) or "none"))
         lines.append("## Cost and complexity")
@@ -303,8 +312,10 @@ def draft_adr(case, verdict):
                           "Applicability — " + record["applicability_comparison"],
                           f"{record['status']} · {record['resolution_rationale']}",
                           f"Rounds {issue['rounds']} · Stopped because of {issue['stop']}"])
-        if review["opinions"] or review["suggestions"]:
+        if review["opinions"] or review["suggestions"] or review.get("proposed_verdict"):
             lines.append("## Unverified opinions and suggested tests")
+            if review.get("proposed_verdict"):
+                lines.append("- Experimental judge label — " + review["proposed_verdict"])
             lines.extend(f"- {o['role']} · {o['target']} · {o['text']}" for o in review["opinions"])
             lines.extend("- Suggested only, not tested — " + q for q in review["suggestions"])
     if impact := review.get("impact"):

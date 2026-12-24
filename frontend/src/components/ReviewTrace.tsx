@@ -24,7 +24,8 @@ export function ImpactSummary({review}: {review: ReviewState}) {
 }
 
 
-export function ReviewTrace({ review, onInspect }: { review: ReviewState; onInspect?: (id: string) => void }) {
+export function ReviewTrace({ review, onInspect, onEvidence }: {
+  onEvidence?: (target: string, id: string, line: number) => void; review: ReviewState; onInspect?: (id: string) => void }) {
   return <section className="space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">Evidence and requirements</h3>
@@ -77,7 +78,8 @@ export function ReviewTrace({ review, onInspect }: { review: ReviewState; onInsp
         <h4 className="break-words font-medium">{row.label}</h4>
         {onInspect && <button className="text-sm text-indigo-300 underline" onClick={() => onInspect(row.target_id)}>Inspect in graph</button>}
         {row.context?.map((note, i) => <blockquote key={i} className="break-words border-l-2 border-amber-400 pl-3 text-sm">
-          {note.quote}<footer className="mt-1 text-xs text-slate-400">{note.evidence_id} · line {note.line}</footer>
+          {note.quote}<footer className="mt-1 text-xs text-slate-400">{note.evidence_id} · line {note.line}
+            {onEvidence && <button className="ml-2 underline" onClick={() => onEvidence(row.target_id, note.evidence_id, note.line)}>Open context</button>}</footer>
         </blockquote>)}
         {row.gaps.map((gap, i) => <p key={i} className="text-sm text-amber-200">{gap}</p>)}
         {row.citations.map((ref, i) => <details key={i} className="rounded-lg bg-slate-900 px-3 py-2 text-sm">
@@ -85,6 +87,8 @@ export function ReviewTrace({ review, onInspect }: { review: ReviewState; onInsp
             <span className="mr-2 font-mono text-xs text-indigo-300">{ref.relation}</span>{ref.reason}
           </summary>
           <blockquote className="my-3 whitespace-pre-wrap break-words border-l-2 border-indigo-500 pl-3">{ref.quote}</blockquote>
+          {onEvidence && ref.location.quote_line && <button className="underline text-indigo-200"
+            onClick={() => onEvidence(row.target_id, ref.evidence_id, Number(ref.location.quote_line))}>Open source line {ref.location.quote_line}</button>}
           <div className="space-y-1 break-all font-mono text-xs text-slate-400">
             <p>{ref.location.path} {ref.location.page && ' · page ' + ref.location.page}
               {ref.location.section && ' · ' + ref.location.section} · line {ref.location.quote_line} (excerpt {ref.location.line_start}–{ref.location.line_end})</p>

@@ -53,7 +53,6 @@ function Comparison({scenario}: {scenario: Scenario}) {
 
 export function WhatIfSandbox({trial, archived, onAdopt}: {trial: Trial; archived: boolean; onAdopt: () => void}) {
   const {case_id: id, run_id: run, version} = trial;
-  const live = trial.input.provider_scope?.mode === 'LIVE';
   const [list, setList] = useState<ScenarioList>();
   const [key, setKey] = useState('');
   const [value, setValue] = useState('');
@@ -100,12 +99,12 @@ export function WhatIfSandbox({trial, archived, onAdopt}: {trial: Trial; archive
           </label>}
           <label className="flex items-start gap-2 break-words"><input type="checkbox" checked={confirmed} onChange={e => confirm(e.target.checked)}/>
             <span>Confirm {target.original} → {value || '…'} ({target.units}) for this scenario only.
-              {live && ' Allow the displayed live provider to process this change and the remaining approved inputs.'}</span>
+               This scenario runs locally without model advice.</span>
           </label>
           <button className={actionStyle} disabled={!confirmed || !value.trim() || value.trim() === target.original}
             onClick={() => perform(async () => {
               const {kind, original, units, target_id} = target;
-              const saved = await apiClient.runWhatIf(id, {run_id:run, version, kind, original, units, target_id, proposed:value, confirmed, allow_live:live});
+              const saved = await apiClient.runWhatIf(id, {run_id:run, version, kind, original, units, target_id, proposed:value, confirmed, allow_live:false});
               show(saved); confirm(false);
               setList({...list, scenarios:[saved, ...list.scenarios]});
             })}>Run scenario</button>

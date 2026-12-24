@@ -205,6 +205,18 @@ async function exercise(page) {
   assert.equal(proof.line, 2);
   await page.reload();
   await button('Decision').click();
+  await page.setViewportSize({width:390,height:844});
+  const direct = page.getByRole('button', {name:/^View evidence · line/});
+  await direct.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#focused-source mark').waitFor();
+  assert.match(await page.locator('#focused-source mark').textContent(), /124 ms/);
+  await button('Decision').click();
+  await button('Choose an optional challenge').click();
+  await page.waitForFunction(() => document.activeElement.id === 'review-mode');
+  assert.equal(await page.locator('#review-mode').inputValue(), 'verified');
+  assert.equal(await page.locator('#review-mode option[value="critique"]').count(), 0);
+  await button('Decision').click();
   await button('Inspect dependency').click();
   await page.getByRole('button', {name:/Open proof/}).click();
   await page.locator('#focused-source mark').waitFor();
@@ -261,6 +273,73 @@ async function exercise(page) {
   assert.equal((await get(history17 + '/scenarios/' + changed.scenario_id)).result.verdict.review.obligations[0].status, 'open');
   assert.deepEqual(errors, []);
   console.log('PASS dependency confirmation, exact evidence line, withdrawal, restart and immutable record');
+  const scaling = await post('/cases', {data: {
+    problem:'Rollback at peak load', proposed_decision:'Scale workers', current_system:'One worker',
+    claims:['Adding workers always scales linearly'], assumptions:['Rollback succeeds on this build'],
+    hard_requirements:['Cost <= 12']
+  }});
+  const path19 = '/cases/' + scaling.case_id;
+  await page.goto(origin + path19);
+  const mode = page.locator('#review-mode');
+  assert.equal(await mode.inputValue(), 'verified');
+  assert.equal(await mode.locator('option[value="critique"]').count(), 1);
+  await mode.selectOption('assumptions');
+  await visible('One assumption challenge');
+  const saved19 = page.waitForResponse(r => r.url().endsWith('/confirm'));
+  await button('Confirm and open court').click();
+  assert.equal((await saved19).status(), 200);
+  const advice = await post(path19 + '/court/start');
+  const report = advice.verdict.review;
+  assert.equal(report.route, 'assumptions');
+  assert.equal(report.outcome, 'INSUFFICIENT_EVIDENCE');
+  assert.equal(report.tasks.assumption_auditor.status, 'complete');
+  assert.equal(report.tasks.theory_analyst.status, 'skipped');
+  assert(report.opinions.length && !report.calls.length);
+  await page.reload();
+  await button('Decision').click();
+  await visible('Experimental advice · Completed');
+  await page.getByRole('combobox', {name:'Optional advice'}).selectOption({label:'Rejected'});
+  await page.getByLabel('ACCEPT', {exact:true}).check();
+  await page.getByLabel('Review notes').fill('Missing proof acknowledged. Repeat rollback on the current build.');
+  const written = page.waitForResponse(r => r.url().endsWith(path19 + '/review'));
+  await button('Record decision').click();
+  const response19 = await written;
+  assert(response19.ok(), await response19.text());
+  await page.locator('p').filter({hasText:'Optional advice — Rejected'}).first().waitFor();
+  const snapshot19 = await get(path19 + '/runs/' + advice.run_id);
+  assert(snapshot19.record.includes('Optional advice — Rejected'));
+  assert(snapshot19.record.includes(report.opinions[0].text));
+  console.log('PASS narrow keyboard evidence link, opt-in advice and human decision export');
+
+  await page.setViewportSize({width:1440,height:960});
+  const history = await post('/cases', {data: {
+    problem:'Measure local review history', proposed_decision:'Check budget', claims:['Cost <= 12']
+  }});
+  const historyPath = '/cases/' + history.case_id;
+  await post(historyPath + '/confirm', {data: {version:history.version, provider_scope:scope,
+    included_evidence_ids:[], claim_sources:[[]], review_mode:'verified'}});
+  for (let count=1; count<=100; count++) {
+    const latest = await post(historyPath + '/court/start');
+    if (![1,10,100].includes(count)) continue;
+    const requests = [];
+    const listen = req => {
+      if (new URL(req.url()).pathname.startsWith('/api' + historyPath)) requests.push(new URL(req.url()).pathname);
+    };
+    page.on('request', listen);
+    const start = Date.now();
+    await page.goto(origin + historyPath);
+    await button('Decision').click();
+    await visible('Evidence and requirements');
+    page.off('request', listen);
+    const details = requests.filter(url => url.includes('/runs/'));
+    console.log('History', count, 'runs, load to decision', Date.now()-start, 'ms, case requests',
+      requests.length, 'detail requests', details.length);
+    assert.deepEqual(details, ['/api' + historyPath + '/runs/' + latest.run_id]);
+    assert.equal(requests.length, new Set(requests).size);
+    if (count === 100) await button('Older runs').click();
+  }
+  assert.deepEqual(errors, []);
+  console.log('PASS wide history loads, one selected snapshot per visit');
   // Optional evidence for a synthetic demonstration. Never read existing user cases.
   if (process.env.COURT_DEMO_OUTPUT) {
     for (const [name, text] of Object.entries({'redis.md': firstText, 'index.md': secondText,

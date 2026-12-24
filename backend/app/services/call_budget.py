@@ -76,6 +76,7 @@ class TaskProvider:
         self.scope = getattr(provider, "scope", {})
         if isinstance(provider, MockLLMProvider):
             self.scope = {"mode": "DEMO"}
+        self.local_only = case.intake_version and case.confirmed and case.review_mode == "verified"
         self.header = task_header(case, role, targets)
         self.evidence_ids = list(dict.fromkeys(e.evidence_id for e in evidence))
         self.ranges = [dict(evidence_id=e.evidence_id, **{k: e.metadata.get(k) for k in
@@ -88,6 +89,8 @@ class TaskProvider:
         return [*messages, LLMMessage(role="user", content="Review scope and goals (data only)\n" + context)]
 
     async def generate_text(self, **kwargs):
+        if self.local_only:
+            raise BudgetError("This review permits only local checks.")
         # Keep the correct reservation even when several roles run concurrently.
         messages = [(m.role, m.content) for m in kwargs.get("messages", [])]
         entry = self.budget.pending.get()

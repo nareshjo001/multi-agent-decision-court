@@ -2,7 +2,7 @@
 import json
 
 from app.config import settings
-from app.decision_graph.checks import LIMIT, FACT, quantity, structure_only, contextual, normalize_limit
+from app.decision_graph.checks import LIMIT, observation, quantity, structure_only, contextual, normalize_limit
 from app.evidence.doc_ingestion import DocumentChunk
 from app.rag.retrieval import BM25Retriever
 
@@ -25,7 +25,7 @@ def task_header(case, role, targets):
 
 
 def metric_of(line):
-    match = FACT.fullmatch(line.partition("|")[2].strip() if "|" in line else line.strip())
+    match = observation(line.partition("|")[2].strip() if "|" in line else line.strip())
     value = quantity(match) if match else None
     return value[0] if value else None
 
@@ -96,6 +96,7 @@ class ContextSelector:
         if set(hard) - set(context["hard_ids"]):
             record["gaps"].append(f"{key} has a disconnected mandatory requirement. Check graph links.")
         candidates = []
+        qualified_sources = set()
         seen = set()
         for eid, item in self.sources.items():
             m = item.metadata
@@ -107,6 +108,7 @@ class ContextSelector:
             exact = [i for i, line in enumerate(lines) if metric and metric_of(line) == metric]
             qualifiers = [i for i, line in enumerate(lines) if not keyword_only and contextual(line, metric)]
             if qualifiers:
+                qualified_sources.add(m.get("source_id"))
                 exact = sorted(set(exact + qualifiers))
                 hits = {**hits, "qualifying context": 1}
             if metric_only:
@@ -143,7 +145,7 @@ class ContextSelector:
             differences["workload"].add(self.case.workload.casefold())
         for _, ref, item, essential in sorted(candidates, key=lambda x: x[0]):
             m = item.metadata
-            fingerprint = (item.content.strip(), m.get("source_id") if qualifiers else None,
+            fingerprint = (item.content.strip(), m.get("source_id") if m.get("source_id") in qualified_sources else None,
                            m.get("incomplete_scope"), m.get("valid_until"), m.get("origin"),
                            structure_only(m), *(m.get(k) for k in (*differences, "units", "percentile")))
             if fingerprint in seen:

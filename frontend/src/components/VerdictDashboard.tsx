@@ -31,18 +31,22 @@ interface VerdictDashboardProps {
   trial?: Trial;
   canReview?: boolean;
   onInspect?: (id: string) => void;
+  onChallenge?: () => void;
+  onScenario?: () => void;
+  onEvidence?: (target: string, id: string, line: number) => void;
   caseId: string;
   verdict: VerdictData | null;
   onReviewSubmitted: () => void;
 }
 
 export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
-  caseId, trial, canReview, onInspect,
+  caseId, trial, canReview, onInspect, onChallenge, onScenario, onEvidence,
   record,
   verdict,
   onReviewSubmitted,
 }) => {
   const [reviewAction, setReviewAction] = useState<'' | 'ACCEPT' | 'MODIFY' | 'REJECT'>('');
+  const [adviceDecision, setAdviceDecision] = useState('');
   const [reviewNotes, setReviewNotes] = useState('');
   const [overrideReason, setOverrideReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -91,6 +95,18 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
     }
   };
 
+  const r = verdict.review;
+  const rejected = verdict.verdict === 'NOT_JUSTIFIED';
+  const winner = r?.selected_option || 'Proposal';
+  const measured = r?.checks.flatMap(row => row.conflict ? [] : row.citations
+    .filter(c => c.option === winner && c.location.quote_line && (rejected ? row.hard && !c.meets : c.meets))
+    .map(ref => ({row, ref}))) ?? [];
+  const decisive = measured.find(m => m.row.kind === 'claim') ?? measured[0];
+  const advice = Object.entries(r?.tasks || {}).filter(([role]) =>
+    ['assumption_auditor','logic_analyst','theory_analyst','judge','sensitivity'].includes(role));
+  const unavailable = advice.some(([,task]) => ['blocked','failed'].includes(task.status));
+  const completed = advice.some(([,task]) => task.status === 'complete');
+  const hasSuggestions = !!(r?.opinions?.length || r?.suggestions?.length || r?.proposed_verdict);
   const handleReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!verdict || !trial || !canReview || !reviewAction || !reviewNotes.trim() ||
@@ -100,7 +116,7 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
     try {
       await apiClient.submitReview(caseId, {
         run_id: trial.run_id, version: trial.version, verdict_id: verdict.verdict_id,
-        action: reviewAction, notes: reviewNotes, override_reason: override ? overrideReason : undefined,
+        action: reviewAction, notes: adviceDecision ? reviewNotes + '\nOptional advice — ' + adviceDecision : reviewNotes, override_reason: override ? overrideReason : undefined,
       });
       onReviewSubmitted();
     } catch {
@@ -123,6 +139,17 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
               {verdict.summary_verdict_rationale}
             </p>
             {verdict.review && <div className="mt-4 space-y-2 break-words text-sm">
+              {rejected && <p>Proposal rejected. No replacement selected.</p>}
+              {r?.selected_option && <p>Selected option · {r.selected_option}</p>}
+              {decisive && <div className="rounded-lg bg-black/20 p-3">
+                <strong>{['JUSTIFIED','SIMPLER_ALTERNATIVE','CONDITIONALLY_JUSTIFIED','NOT_JUSTIFIED'].includes(verdict.verdict)
+                  ? 'Decision evidence' : 'Verified reading'}</strong> · {decisive.row.label}
+                <p>{decisive.ref.reason}</p>
+                {onEvidence && <button className="mt-2 text-left underline" onClick={() => onEvidence(
+                  decisive.row.target_id, decisive.ref.evidence_id, Number(decisive.ref.location.quote_line))}>
+                  View evidence · line {decisive.ref.location.quote_line}</button>}
+                {onInspect && <button className="ml-3 underline" onClick={() => onInspect(decisive.row.target_id)}>Trace in graph</button>}
+              </div>}
               <p><strong>Challenge</strong> · {verdict.review.objection}</p>
               {verdict.review.unknowns?.[0] && <p><strong>Open question</strong> · {verdict.review.unknowns[0]}</p>}
               {verdict.review.obligations?.map(item => <div key={item.assumption_id} className="rounded-lg bg-black/20 p-3">
@@ -134,6 +161,10 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
               </div>)}
               <p><strong>Next test</strong> · {verdict.review.next_check}</p>
               <p><strong>When to reconsider</strong> · {verdict.review.reversal}</p>
+              <div className="flex flex-wrap gap-4 py-2">
+                {onScenario && <button className="underline" onClick={onScenario}>Test a change locally</button>}
+                {onChallenge && <button className="underline" onClick={onChallenge}>Choose an optional challenge</button>}
+              </div>
               <p className="text-xs">{verdict.review.route ? 'Review mode · ' + verdict.review.route +
                 ' · ' + (verdict.review.calls?.length || 0) + ' model attempts' : 'Earlier review policy · recheck before relying on this recommendation'}</p>
             </div>}
@@ -162,7 +193,29 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
           apiClient.download(caseId,trial.run_id,trial.version).catch(() => setError('Download failed. Try again.'));
         }}>Download Markdown ADR</button>
       </div>}
-      {verdict.review && <ReviewTrace review={verdict.review} onInspect={onInspect}/>}
+      {!!r?.disputes?.length && <details className="space-y-3 rounded-xl border border-slate-700 p-4 text-sm"
+        open={r.checks.some(c => c.conflict || (c.hard && c.status === 'UNSATISFIED'))}>
+        <summary className="cursor-pointer">Contested evidence · {r.disputes.length}</summary>
+        {r.disputes.map(d => <div key={d.target_id} className="space-y-1 break-words">
+          <button className="underline" onClick={() => onInspect?.(d.target_id)}>{d.label}</button>
+          <p>Objection · {d.objection}</p><p>Response · {d.response}</p>
+          <p>{d.concession} {d.uncertainty} {d.stop}</p>
+        </div>)}
+      </details>}
+      {r?.route && r.route !== 'verified' && <section className="space-y-3 rounded-xl border border-amber-400/30 p-5 text-sm break-words">
+        <h3 className="font-semibold text-amber-200">Experimental advice · {unavailable ? completed ? 'Partial' : 'Unavailable' : completed ? 'Completed' : 'Skipped'}</h3>
+        <p>These suggestions are unverified. Confirm them with independent evidence before changing a decision.</p>
+        {r.opinions?.map((o,i) => <p key={i}>{o.role.replace(/_/g,' ')} · {o.text}
+          <button className="ml-2 underline" onClick={() => onInspect?.(o.target)}>Inspect target</button></p>)}
+        {r.suggestions?.map((q,i) => <p key={i}>Untested stress test · {q}</p>)}
+        {r.proposed_verdict && <p>Advisory judge · {r.proposed_verdict}</p>}
+        {!hasSuggestions && <p>No usable suggestions returned.</p>}
+        <details><summary className="cursor-pointer">Role status and timing</summary>
+          {advice.map(([role,t]) => <p key={role} className="mt-2">{role.replace(/_/g,' ')} · {t.status}
+            {t.elapsed_ms != null && ' · ' + t.elapsed_ms + ' ms'} · {t.reason} {t.effect}</p>)}
+        </details>
+      </section>}
+      {verdict.review && <ReviewTrace review={verdict.review} onInspect={onInspect} onEvidence={onEvidence}/>}
       {record && <details className="rounded-xl border border-indigo-400/30 bg-slate-900 p-5">
         <summary className="cursor-pointer font-semibold text-indigo-200">
           {verdict.review ? 'Draft Architecture Decision Record' : 'Original saved report'}
@@ -249,6 +302,8 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
         <div className="grid gap-3 md:grid-cols-3">
           {verdict.review.options.map(o => <div key={o.option} className="space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-4 text-sm">
             <p className="text-xs uppercase text-indigo-300">{o.option}</p><h4 className="font-semibold">{o.title}</h4>
+            {!r?.checks.some(row => row.citations.some(c => c.option === o.option)) &&
+              <p className="text-amber-200">Untested option · investigate before choosing</p>}
             <p>{o.cost.join(' ')}</p><p className="text-amber-200">{o.unmet.join(' · ')}</p>
             <p className="text-slate-300">{o.failure} {o.test}</p>
           </div>)}
@@ -276,6 +331,11 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
               <input type="radio" name="action" required value={action} checked={action === reviewAction} onChange={() => setReviewAction(action)}/>{action}
             </label>)}
           </fieldset>
+          {hasSuggestions && <label className="block text-sm">Optional advice
+            <select aria-label="Optional advice" className={inputStyle} value={adviceDecision} onChange={e => setAdviceDecision(e.target.value)}>
+              <option value="">No decision on advice</option>
+              <option>Accepted for follow-up</option><option>Rejected</option><option>Mixed — see review notes</option>
+            </select></label>}
           <label className="block text-sm">Review notes<textarea required className={inputStyle} value={reviewNotes} onChange={e => setReviewNotes(e.target.value)}/></label>
           {override && <label className="block text-sm">Override reason<textarea required className={inputStyle} value={overrideReason} onChange={e => setOverrideReason(e.target.value)}/></label>}
           <button className={actionStyle} disabled={submitting || !reviewAction || !reviewNotes.trim() || (override && !overrideReason.trim())}>Record decision</button>

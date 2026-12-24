@@ -215,6 +215,10 @@ export type Scenario = {scenario_id: string; change: ScenarioChange; input: Deci
 export interface ReviewState {
   obligations?: Obligation[];
   route?: string;
+  shortlist?: string[];
+  opinions?: {role: string; target: string; text: string}[];
+  suggestions?: string[];
+  proposed_verdict?: string | null;
   selected_option?: string;
   next_check?: string;
   reversal?: string;
@@ -222,8 +226,8 @@ export interface ReviewState {
   impact?: {baseline?: string; previous_outcome?: string; mode: string; reason: string;
     reused: string[]; recomputed: string[]; affected: string[]; paths: string[][];
     findings: {target_id: string; label: string; before?: string; after?: string; previous?: string; current?: string}[]};
-  tasks?: Record<string, {status: string; reason: string; effect: string; targets: string[]; required: boolean}>;
-  disputes?: {target_id: string; label: string; uncertainty?: string; concession: string; stop: string}[];
+  tasks?: Record<string, {elapsed_ms?: number; status: string; reason: string; effect: string; targets: string[]; required: boolean}>;
+  disputes?: {target_id: string; label: string; uncertainty?: string; objection?: string; response?: string; concession: string; stop: string}[];
   options?: {option: string; title: string; cost: string[]; unmet: string[]; test: string; failure: string}[];
   label?: string;
   reason?: string;
@@ -260,6 +264,8 @@ export interface ReviewState {
     context?: {line: number; quote: string; evidence_id: string}[];
     gaps: string[];
     citations: {
+      option?: string;
+      meets?: boolean;
       evidence_id: string;
       source_id: string;
       relation: string;

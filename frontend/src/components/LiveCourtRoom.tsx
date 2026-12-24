@@ -1,14 +1,14 @@
 import React from 'react';
 import { Gavel, Activity } from 'lucide-react';
 import { CaseState, CourtEvent, ReviewState } from '../types';
-import { actionStyle } from './DraftFields';
+import { actionStyle, routeDescription } from './DraftFields';
 
 interface Props {
-  caseId: string; state: CaseState; events: CourtEvent[]; onStartCourt: () => void;
+  route?: string; caseId: string; state: CaseState; events: CourtEvent[]; onStartCourt: () => void;
   isRunning: boolean; review?: ReviewState; archived?: boolean; connection?: string;
 }
 
-export function LiveCourtRoom({state, events, onStartCourt, isRunning, review, archived, connection}: Props) {
+export function LiveCourtRoom({route, state, events, onStartCourt, isRunning, review, archived, connection}: Props) {
   const last = events[events.length - 1];
   const roles: Record<string, string> = review?.tasks
     ? Object.fromEntries(Object.entries(review.tasks).map(([name,task]) => [name,task.status]))
@@ -20,7 +20,8 @@ export function LiveCourtRoom({state, events, onStartCourt, isRunning, review, a
     <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-700 bg-slate-900 p-5">
       <div><h2 className="flex items-center gap-2 text-lg font-semibold"><Activity size={18} className="text-indigo-300"/>
         {archived ? 'Saved proceedings' : isRunning ? 'Court In Session' : last ? 'Trial proceedings' : 'Ready for review'}</h2>
-        <p role="status" className="mt-1 text-sm text-slate-300">{last?.message || (isRunning ? 'Starting review…' : 'The court will examine the confirmed version.')} {connection}</p></div>
+        <p role="status" className="mt-1 text-sm text-slate-300">{last?.message || (isRunning ? 'Starting review…' : 'The court will examine the confirmed version.')} {connection}</p>
+        {!archived && <p className="mt-2 text-sm text-indigo-200">{routeDescription(route)}</p>}</div>
       {!archived && <button className={actionStyle + ' flex items-center gap-2'} disabled={isRunning} onClick={onStartCourt}>
         <Gavel size={17}/>{isRunning ? 'Court In Session' : retry ? 'Retry as new trial' : state === 'DRAFT' ? 'Summon Court & Begin Trial' : 'Run another trial'}
       </button>}
@@ -31,7 +32,7 @@ export function LiveCourtRoom({state, events, onStartCourt, isRunning, review, a
         {Object.entries(roles).map(([role,status]) => <div key={role} className="rounded-xl border border-slate-800 bg-slate-900 p-4">
           <div className="flex justify-between gap-2 text-sm"><span className="capitalize">{role.replace(/_/g,' ')}</span>
             <span className={colors[status]}>{status === 'planned' ? 'selected' : status}</span></div>
-          {review?.tasks?.[role] && <p className="mt-2 text-xs leading-5 text-slate-400">{review.tasks[role].reason} {review.tasks[role].effect}</p>}
+          {review?.tasks?.[role] && <p className="mt-2 text-xs leading-5 text-slate-400">{review.tasks[role].elapsed_ms != null && review.tasks[role].elapsed_ms + ' ms · '}{review.tasks[role].reason} {review.tasks[role].effect}</p>}
         </div>)}
       </div>
     </section>}

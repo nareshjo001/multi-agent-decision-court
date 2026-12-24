@@ -21,14 +21,21 @@ def apply_tradeoffs(review, outcome):
                     for r in review.rows if (r["hard"] or r["kind"] == "claim") and r["gaps"])
     if outcome["outcome"] != "SIMPLER_ALTERNATIVE" and court["material"]:
         for alt in sorted(review.case.alternatives, key=lambda a: a.title.casefold()):
-            # Rule out a named simpler choice only with comparable contrary evidence
-            # or a complete comparison showing it requires as much work.
+            # Keep one absent performance comparison open when cost and effort
+            # are known. Invalid measurements and other gaps still block sign-off.
             failures = []
             complete = True
             effort = False
+            missing_performance = []
+            cost = False
             for row in review.rows:
                 refs = readings(row, alt.title)
                 other = readings(row, "Proposal")
+                if (not refs and other and not row["gaps"] and all(r["meets"] for r in other)
+                        and alt.title not in row.get("rejected_options", [])
+                        and (other[0]["metric"].endswith("latency") or other[0]["metric"] == "replica lag")):
+                    missing_performance.append(row["label"])
+                    continue
                 if not refs or not other or not comparable(refs + other):
                     complete = False
                     continue
@@ -36,10 +43,19 @@ def apply_tradeoffs(review, outcome):
                     failures.append(row["label"])
                 if not all(r["meets"] for r in refs):
                     complete = False
+                if refs[0]["metric"] in ("cost", "monthly cost"):
+                    cost = True
                 if refs[0]["metric"] == "operational steps":
                     effort = True
             if failures:
                 outcome["reason"] += f" {alt.title} misses {', '.join(sorted(failures))}."
+            elif missing_performance and complete and effort and cost and len(missing_performance) == 1:
+                # A single missing performance result cannot qualify a cheaper design.
+                # Compare only verified options and make the outstanding test explicit.
+                test = f"Measure {alt.title} against {missing_performance[0]} on the same workload."
+                outcome["reason"] += f" {alt.title} remains unqualified. " + test
+                outcome["unknowns"].append(test)
+                outcome["next_check"] = test
             elif not complete or not effort:
                 gaps.append(f"Compare {alt.title} on the same workload, including operating effort.")
         if not review.case.alternatives:
