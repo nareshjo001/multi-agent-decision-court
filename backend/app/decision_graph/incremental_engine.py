@@ -60,7 +60,7 @@ def find_downstream_affected_nodes(graph: DecisionGraph, changed_node_ids: List[
 
 
 # Bump these when the deterministic rules or prompt templates change.
-POLICY_VERSION = "scoped-observations-6"
+POLICY_VERSION = "scoped-observations-7"
 PROMPT_VERSION = "technical-review-2"
 
 
@@ -74,7 +74,7 @@ def dependencies(review, provider):
     case = review.case
     from datetime import date
     rules = dict(route=case.review_mode, routing="focused-v1" if case.review_mode in ("verified", "challenge") else "research",
-                 challenge=digest(case.challenge.model_dump()) if case.challenge else None, review_date=date.today().isoformat(), selection="qualified-lines-2", policy=POLICY_VERSION, prompt=PROMPT_VERSION, judge=digest(JUDGE_SYSTEM_PROMPT),
+                 challenge=digest(case.challenge.model_dump()) if case.challenge else None, review_date=date.today().isoformat(), selection="qualified-lines-3", policy=POLICY_VERSION, prompt=PROMPT_VERSION, judge=digest(JUDGE_SYSTEM_PROMPT),
                  provider=case.provider_scope, model=provider.model_name,
                  timeout=settings.LLM_TIMEOUT_SECONDS, temperature=settings.TEMPERATURE,
                  retries=settings.LLM_MAX_RETRIES, token_limit=settings.LLM_RUN_TOKEN_LIMIT,
@@ -166,7 +166,7 @@ def prepare(review, provider, prior=None, force=False):
                     row = rows[key]
                     check = Check.model_validate(row)
                     # Rebind explanatory notes to this version's selection and open obligations.
-                    check.context = [n for n in check.context if n.get("purpose") in (None, "excluded")]
+                    check.context = [n for n in check.context if n.get("purpose") in (None, "excluded", "workload")]
                     if (check.run_id != prior["run_id"] or check.version != prior["version"]
                             or check.case_id != review.case.case_id):
                         raise ValueError()

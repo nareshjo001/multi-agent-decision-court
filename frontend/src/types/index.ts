@@ -214,6 +214,7 @@ export type Scenario = {scenario_id: string; change: ScenarioChange; input: Deci
 
 export type ChallengeTarget = {kind: 'dependency' | 'reasoning'; id: string; statement: string};
 export interface ReviewState {
+  dependencies?: {rules?: {policy?: string}};
   routing_version?: string;
   challenge_targets?: ChallengeTarget[];
   challenge?: {role: string; target: string; kind: string; cohort: string; baseline: string;

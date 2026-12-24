@@ -218,6 +218,8 @@ function Workspace({id}: {id: string}) {
   const verdict = snapshot?.verdict || legacy?.verdict;
   const review = verdict?.review || snapshot?.review;
   const data = trial?.input ?? current.data;
+  const savedPolicy = review?.dependencies?.rules?.policy;
+  const olderWorkloadCheck = !savedPolicy || /^scoped-observations-[1-6]$/.test(savedPolicy);
   const confirmed = ['verified','challenge'].includes(current.data.review_mode || '') && current.data.confirmed && current.data.provider_scope &&
     (Object.keys(scope) as (keyof ProviderScope)[]).every(key => current.data.provider_scope?.[key] === scope[key]);
   const showDraft = !archived && !running && (tab === 'draft' || (tab === 'court' && !confirmed));
@@ -260,6 +262,13 @@ function Workspace({id}: {id: string}) {
       {history.has_more && <button className="text-sm text-indigo-200 underline" onClick={() => void older('runs')}>Older runs</button>}
     </header>
     {archived && <p className="text-sm text-amber-200">Viewing saved history. <button className="underline" onClick={() => choose('')}>Return to current case</button></p>}
+    {verdict && olderWorkloadCheck && !running && !showDraft &&
+      <aside className="rounded-lg border border-amber-400/50 p-3 text-sm text-amber-100">
+        Historical assessment. {savedPolicy ? 'This run predates workload heading checks.' :
+          'The workload verification policy for this run is unknown.'} Review the source conditions again before relying on this record.{' '}
+        {archived ? <button className="underline" onClick={() => choose('')}>Return to current version</button> :
+          <button className="underline" onClick={() => navigate('draft')}>Review inputs for a new version</button>}
+      </aside>}
     {!showDraft && !legacy && !verdict && <ProviderBanner scope={trial && data.provider_scope?.mode ? data.provider_scope : scope}/>}
     {!legacy && !!data.exclusions?.length && <details className="break-words text-sm text-amber-300">
       <summary className="cursor-pointer">Excluded material cannot support this decision · {data.exclusions.length} exclusions</summary>

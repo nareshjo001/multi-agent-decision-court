@@ -4,6 +4,7 @@ import json
 from app.config import settings
 from app.decision_graph.checks import LIMIT, observation, quantity, structure_only, contextual, normalize_limit
 from app.decision_graph.scope import sampling_context
+from app.decision_graph.workload import bindings
 from app.evidence.doc_ingestion import DocumentChunk
 from app.rag.retrieval import BM25Retriever
 
@@ -100,6 +101,13 @@ class ContextSelector:
         qualified_sources = set()
         scope_lines = []
         seen = set()
+        # Keep the heading and the reading as separate, traceable lines. Neither
+        # may be deduplicated against a similar line from another workload.
+        scoped_lines = set()
+        workload_lines = bindings(self.case, self.sources.values(), metric)
+        for key_line, binding in workload_lines.items():
+            scoped_lines.add(key_line)
+            scoped_lines.update(h.key for h in binding.headers)
         for eid, item in self.sources.items():
             m = item.metadata
             link = links.get(eid)
@@ -120,7 +128,10 @@ class ContextSelector:
             if metric_only:
                 hits, link = {}, None
                 exact = [i for i, line in enumerate(lines) if metric and metric_of(line) == metric]
-            if not (hits or link or (exact and not keyword_only)):
+            required = [i for i in range(len(lines)) if (eid, (m.get("line_start") or 1) + i) in scoped_lines]
+            if required:
+                exact = sorted(set(exact + required))
+            if not (hits or link or required or (exact and not keyword_only)):
                 record["excluded"].append(dict(evidence_id=eid, reason="no matching terms or target link",
                                                **{k: m.get(k) for k in ("path", "source_id", "page", "line_start",
                                                                        "line_end", "revision", "snapshot")}))
@@ -149,15 +160,28 @@ class ContextSelector:
             "revision", "observed_at", "environment", "workload", "time_window", "methodology")}
         if self.case.workload:
             differences["workload"].add(self.case.workload.casefold())
+        # Never pass a detached reading to the local checker if its heading
+        # exceeds the available context, even on an incomplete trial.
+        def passage_size(ref, item):
+            return tokens([ref, item.content, {k: item.metadata.get(k) for k in differences}]) + 8
+
+        oversized = {(e.evidence_id, e.metadata.get("line_start")) for _, ref, e, _ in candidates
+                     if scoped_lines and base + passage_size(ref, e) > capacity}
         for _, ref, item, essential in sorted(candidates, key=lambda x: x[0]):
             m = item.metadata
             fingerprint = (item.content.strip(), m.get("source_id") if m.get("source_id") in qualified_sources else None,
                            m.get("incomplete_scope"), m.get("valid_until"), m.get("origin"),
                            structure_only(m), *(m.get(k) for k in (*differences, "units", "percentile")))
+            if (item.evidence_id, m.get("line_start")) in scoped_lines:
+                fingerprint += (item.evidence_id, m["line_start"])
             if fingerprint in seen:
                 record["excluded"].append({**ref, "reason": "duplicate passage"})
                 continue
-            size = tokens([ref, item.content, {k: m.get(k) for k in differences}]) + 8
+            binding = workload_lines.get((item.evidence_id, m.get("line_start")))
+            if binding and any(h.key in oversized for h in binding.headers):
+                record["excluded"].append({**ref, "reason": "workload heading outside context budget"})
+                continue
+            size = passage_size(ref, item)
             ceiling = capacity if essential else capacity - reserve
             if not batches or record["batches"][-1]["input_estimate"] + size > ceiling:
                 if base + size > ceiling or (batches and not essential):

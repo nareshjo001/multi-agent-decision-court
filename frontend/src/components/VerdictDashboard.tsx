@@ -105,7 +105,8 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
     .filter(c => c.option === winner && c.location.quote_line && (rejected ? row.hard && !c.meets : c.meets))
     .map(ref => ({row, ref}))) ?? [];
   const scope = r?.checks.flatMap(row => (row.context ?? [])
-    .filter(n => n.purpose && (!n.option || n.option === winner))
+    .filter(n => n.purpose && (!n.option || n.option === winner ||
+      (n.purpose === 'excluded' && n.option === 'Proposal')))
     .map(n => ({row, n}))).filter(({n}, i, all) =>
       all.findIndex(s => s.n.evidence_id === n.evidence_id && s.n.line === n.line && s.n.snapshot === n.snapshot &&
         s.n.purpose === n.purpose && s.n.reason === n.reason) === i) ?? [];

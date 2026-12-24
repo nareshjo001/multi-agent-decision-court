@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.entities import DecisionCase, Evidence
+from app.decision_graph.workload import GOAL, bindings, same_rate
 
 
 class Citation(BaseModel):
@@ -138,7 +139,7 @@ class ScopeLine(BaseModel):
     quote: str
     option: str | None = None
     assumption_id: str | None = None
-    purpose: Literal["cohort", "shared", "input mix", "sample", "excluded"]
+    purpose: Literal["cohort", "shared", "input mix", "sample", "excluded", "workload"]
     reason: str
     location: dict
 
@@ -166,6 +167,8 @@ COST_UPDATE = re.compile(
 def contextual(line, metric):
     if not metric:
         return False
+    if GOAL.fullmatch(line.strip()):
+        return False
     if WARNING.search(line):
         if metric in COUNT_METRICS and metric in line.casefold():
             return True
@@ -187,7 +190,13 @@ def contextual(line, metric):
                 and not observation(value.strip()))
 
 
-def scope_notes(evidence, metric, options, check):
+def valid_source(item, line):
+    meta = item.metadata
+    return (meta.get("source_id") and meta.get("snapshot") and meta.get("path")
+            and meta.get("line_start") and meta["line_start"] <= line <= (meta.get("line_end") or 0))
+
+
+def scope_notes(evidence, metric, options, check, scoped):
     notes = []
     for item in evidence:
         for i, raw in enumerate(item.content.splitlines()):
@@ -196,6 +205,8 @@ def scope_notes(evidence, metric, options, check):
             if sep and not option:
                 continue
             text = (value if sep else name).strip()
+            if (item.evidence_id, (item.metadata.get("line_start") or 1) + i) in scoped:
+                continue
             if contextual(text, metric):
                 line = (item.metadata.get("line_start") or 1) + i
                 check.context.append(dict(evidence_id=item.evidence_id, line=line, quote=raw,
@@ -223,13 +234,42 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
     op = op if op in OPS else ALIASES.get(op, "<=")
     options = {a.title.casefold(): a.title for a in case.alternatives}
     options.update({"current": "Current", "proposal": "Proposal"})
-    notes = scope_notes(evidence, metric, options, check)
+    scoped = bindings(case, evidence, metric)
+    notes = scope_notes(evidence, metric, options, check, scoped)
     for item in evidence:
         meta = item.metadata
         for offset, quote in enumerate(item.content.splitlines()):
             name, separator, value = quote.partition("|")
             option = options.get(name.strip().casefold()) if separator else "Proposal"
             raw = (value if separator else name).strip()
+            line = (meta.get("line_start") or 1) + offset
+            binding = scoped.get((item.evidence_id, line))
+            if binding:
+                option, raw = binding.option, binding.reading
+                form = meta.get("workload")
+                mismatch = binding.conflict(form, case.workload)
+                explanation = (f"{option} workload on source line "
+                               f"{', '.join(str(h.number) for h in binding.headers) or line} "
+                               f"is {' / '.join(binding.rates)}. Form metadata: {form or 'missing'}. "
+                               f"Required: {case.workload or 'unknown'}.")
+                if mismatch:
+                    explanation += f" Exclude line {line} until the workload is resolved."
+                    check.gaps.append(explanation)
+                    check.rejected_options.append(option)
+                for header in binding.headers:
+                    if not valid_source(header.item, header.number):
+                        check.gaps.append("Workload heading lacks a reviewed source snapshot.")
+                        check.rejected_options.append(option)
+                        mismatch = True
+                        break
+                    check.context.append(scope_reference(
+                        header.item, header.number, header.text, check.target_id,
+                        "excluded" if mismatch else "workload", explanation, option=option))
+                if mismatch:
+                    if valid_source(item, line):
+                        check.context.append(scope_reference(
+                            item, line, quote, check.target_id, "excluded", explanation, option=option))
+                    continue
             fact = observation(raw)
             related = [note for source, owner, note in notes if owner in (None, option) and
                        (source == meta.get("source_id") or re.search(
@@ -319,7 +359,7 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                     check.gaps.append(f"{item.evidence_id} needs an unexpired observation.")
                     continue
             if metric in COUNT_METRICS and (
-                    (workload and (not case.workload or workload.casefold() != case.workload.casefold()))
+                    (workload and (not case.workload or not same_rate(workload, case.workload)))
                     or (meta.get("units") or "").lower() not in ("", "count", metric)
                     or (meta.get("observed_at") and not dated_observation(meta["observed_at"]))):
                 check.rejected_options.append(option)
@@ -327,7 +367,7 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                 continue
             if metric == "restart survival":
                 if (meta.get("origin") != "measurement" or meta.get("units") != "%"
-                        or not case.workload or not workload or workload.casefold() != case.workload.casefold()
+                        or not case.workload or not workload or not same_rate(workload, case.workload)
                         or not dated_observation(meta.get("observed_at"))
                         or not all(str(meta.get(k) or "").strip() for k in ("environment", "time_window", "methodology"))):
                     check.rejected_options.append(option)
@@ -353,14 +393,12 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                     check.gaps.append(f"{item.evidence_id} needs " + ", ".join(missing) + ".")
                     continue
                 percentile = metric.split()[0] if metric.startswith("p") else None
-                if (not case.workload or not workload or workload.casefold() != case.workload.casefold()
+                if (not case.workload or not workload or not same_rate(workload, case.workload)
                         or (meta.get("percentile") or "").lower() != (percentile or "")
                         or (meta.get("units") or "").lower().replace("requests/sec", "rps") != fact["unit"].lower().replace("requests/sec", "rps")):
-                    if (meta.get("source_id") and meta.get("snapshot") and meta.get("path")
-                            and meta.get("line_start") and meta["line_start"] + offset <= (meta.get("line_end") or 0)):
-                        line = meta["line_start"] + offset
+                    if valid_source(item, line):
                         reason = (f"Measured at {workload}, required {case.workload}."
-                                  if workload and case.workload and workload.casefold() != case.workload.casefold()
+                                  if workload and case.workload and not same_rate(workload, case.workload)
                                   else "Workload, units or percentile do not match the required test.")
                         check.context = [n for n in check.context
                                          if (n["evidence_id"], n["line"]) != (item.evidence_id, line)]
@@ -372,9 +410,7 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                         f"{prefix}{item.evidence_id} lacks a matching workload, units or percentile. "
                         f"Excluded {metric} reading of {fact['number']} {fact['unit']} at {workload or 'unknown load'}.")
                     continue
-            if (not meta.get("source_id") or not meta.get("snapshot") or not meta.get("path")
-                    or not meta.get("line_start") or not meta.get("line_end")
-                    or meta["line_start"] + offset > meta["line_end"]):
+            if not valid_source(item, line):
                 check.rejected_options.append(option)
                 check.gaps.append(f"{item.evidence_id} needs a reviewed source snapshot.")
                 continue
