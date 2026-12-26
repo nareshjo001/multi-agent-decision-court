@@ -58,8 +58,9 @@ export function ChallengeDraft({trial, scope, targets, onRun}: Props) {
   }
   return <form className="min-w-0 rounded-xl border border-indigo-400/50 bg-slate-950 p-4 text-slate-200" onSubmit={submit}>
     <fieldset disabled={busy} className="min-w-0 space-y-3" onChange={() => setError('')}>
-      <legend className="font-semibold">Optional challenge · v{trial.version}</legend>
-      <p>{scope.provider} / {scope.model} · {scope.destination} · {live ? 'At most one request' : 'Simulation only · zero requests'}. No retries or fallback.</p>
+      <legend className="font-semibold">{live ? 'Optional provider challenge' : 'Simulated specialist example · local fixture'} · v{trial.version}</legend>
+      <p>{scope.provider} / {scope.model} · {scope.destination} · {live ? 'At most one request' : '0 external attempts'}. No retries or fallback.</p>
+      <p>Advice only. This cannot verify a claim or authorize a change.</p>
       <label className="block">Challenge target
         <select required autoFocus className={inputStyle} value={id} onChange={e => {select(e.target.value); pick(''); approve(false);}}>
           <option value="">Choose one target</option>

@@ -137,8 +137,9 @@ def apply_tradeoffs(review, outcome):
     """An unresolved decisive comparison cannot earn approval through specialist agreement."""
     court = review.court
     proposal = court["options"][-1]
-    outcome["consequences"] = " ".join([proposal["maintenance"], proposal["failure"], *proposal["cost"]])
-    outcome["reversal"] += " " + proposal["reversal"]
+    subject = next((o for o in court["options"] if o["option"] == outcome["selected_option"]), proposal)
+    outcome["consequences"] = " ".join([subject["maintenance"], subject["failure"], *subject["cost"]])
+    outcome["reversal"] += " " + subject["reversal"]
     unresolved = list(court["open_assumptions"])
     unresolved.extend(d["uncertainty"] for d in court["disputes"] if d["uncertainty"])
     outcome["unknowns"].extend(u for u in unresolved if u not in outcome["unknowns"])
@@ -193,6 +194,7 @@ def apply_tradeoffs(review, outcome):
             gaps.append("Measure a simpler option before accepting the added complexity. " +
                         court["options"][1]["test"])
     if gaps:
+        outcome["consequences"] = " ".join([proposal["maintenance"], proposal["failure"], *proposal["cost"]])
         outcome.update(selected_option=None, selected_option_id=None, outcome="INSUFFICIENT_EVIDENCE", label="Insufficient evidence",
                        justification="INSUFFICIENT", reason=gaps[0], objection=gaps[0],
                        next_check=gaps[0], reversal="Reconsider after resolving the decisive gaps. " + proposal["reversal"])
@@ -200,5 +202,9 @@ def apply_tradeoffs(review, outcome):
     elif outcome["outcome"] == "SIMPLER_ALTERNATIVE":
         winner = next(o for o in court["options"] if o["option"] == outcome["selected_option"])
         outcome["next_check"] = winner["test"]
+        # Keep rollback guidance for the original design apart from the selected option.
+        other = f" Only if adopting the proposal ({review.case.proposed_decision}) instead — "
+        outcome["consequences"] += other + " ".join([proposal["maintenance"], proposal["failure"]])
+        outcome["reversal"] += other + proposal["reversal"]
     elif court["disputes"]:
         outcome["objection"] = court["disputes"][0]["objection"]

@@ -3,12 +3,15 @@ import { Gavel, Activity } from 'lucide-react';
 import { CaseState, CourtEvent, ReviewState } from '../types';
 import { actionStyle, routeDescription } from './DraftFields';
 
+import {recordedMode} from './ReviewTrace';
+
 interface Props {
+  saved?: boolean;
   route?: string; caseId: string; state: CaseState; events: CourtEvent[]; onStartCourt: () => void;
   isRunning: boolean; review?: ReviewState; archived?: boolean; connection?: string;
 }
 
-export function LiveCourtRoom({route, state, events, onStartCourt, isRunning, review, archived, connection}: Props) {
+export function LiveCourtRoom({saved, route, state, events, onStartCourt, isRunning, review, archived, connection}: Props) {
   const last = events[events.length - 1];
   const roles: Record<string, string> = review?.tasks
     ? Object.fromEntries(Object.entries(review.tasks).map(([name,task]) => [name,task.status]))
@@ -19,19 +22,20 @@ export function LiveCourtRoom({route, state, events, onStartCourt, isRunning, re
   return <div className="space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-700 bg-slate-900 p-5">
       <div><h2 className="flex items-center gap-2 text-lg font-semibold"><Activity size={18} className="text-indigo-300"/>
-        {archived ? 'Saved proceedings' : isRunning ? 'Review in progress' : last ? 'Trial proceedings' : 'Ready for review'}</h2>
+        {isRunning ? 'Review in progress' : saved ? 'Saved review progress' : 'Ready for review'}</h2>
         {!archived && <p className="mt-2 text-sm">Check evidence → Compare options → Prepare recommendation</p>}
-        <p role="status" className="mt-1 text-sm text-slate-300">{last?.message || (isRunning ? 'Starting review…' : 'The court will examine the confirmed version.')} {connection}</p>
-        {!archived && <p className="mt-2 text-sm text-indigo-200">{routeDescription(route)}</p>}</div>
+        <p role="status" className="mt-1 text-sm text-slate-300">{last?.message || (isRunning ? 'Starting review…' : saved ? 'No saved steps available.' : 'Ready to check confirmed inputs.')} {connection}</p>
+        {!isRunning && <p className="mt-2 text-sm text-indigo-200">{saved ? recordedMode(review) : routeDescription(route)}</p>}
+        {review && <p className="mt-2 text-sm">{Object.values(roles).filter(s => s === 'complete').length} steps completed · {review.unknowns?.length ?? 0} recorded gaps</p>}</div>
       {!archived && route === 'challenge' && !isRunning && <p>For a fresh challenge, confirm the inputs again from Decision. If interrupted, reopen Review draft and run a local review.</p>}
       {!archived && route !== 'challenge' && <button className={actionStyle + ' flex items-center gap-2'} disabled={isRunning} onClick={onStartCourt}>
-        <Gavel size={17}/>{isRunning ? 'Review in progress' : retry ? 'Retry as new trial' : state === 'DRAFT' ? 'Review decision' : 'Run another trial'}
+        <Gavel size={17}/>{isRunning ? 'Review in progress' : retry ? 'Retry as new trial' : state === 'DRAFT' ? 'Review decision' : 'Run another review'}
       </button>}
     </div>
     {(!!Object.keys(roles).length || !!events.length) && <details className="space-y-4">
       <summary className="cursor-pointer text-indigo-200">Review tasks and event history</summary>
     {!!Object.keys(roles).length && <section>
-      <h3 className="mb-3 text-sm font-semibold">Review team</h3>
+      <h3 className="mb-3 text-sm font-semibold">Review steps</h3>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {Object.entries(roles).map(([role,status]) => <div key={role} className="rounded-xl border border-slate-800 bg-slate-900 p-4">
           <div className="flex justify-between gap-2 text-sm"><span className="capitalize">{role.replace(/_/g,' ')}</span>

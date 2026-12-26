@@ -68,7 +68,10 @@ export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded,
     return offset >= 0 && offset < e.content.split('\n').length;
   });
   React.useEffect(() => {
-    if (focus) document.querySelector('#focused-source mark')?.scrollIntoView({block:'center'});
+    if (focus) {
+      document.querySelector<HTMLButtonElement>('#focused-source button')?.focus({preventScroll:true});
+      document.querySelector('#focused-source mark')?.scrollIntoView({block:'center'});
+    }
   }, [focus]);
   if (focus) return <section id="focused-source" className="space-y-4">
     <button className="text-indigo-200 underline" onClick={onBack}>Back to selected node</button>

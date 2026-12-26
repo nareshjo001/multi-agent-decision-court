@@ -166,8 +166,8 @@ function Inbox() {
         {item.evidence && <option value="ACCEPT">Accept recommendation</option>}<option value="MODIFY">Request revision</option>
         <option value="REJECT">Reject</option>
       </select></label>
-      <label className="block">Review notes<textarea className={input} name="notes" maxLength={4000} required/></label>
-      <label className="block">Reason for revision or rejection<textarea className={input} name="reason" maxLength={4000}/></label>
+      <label className="block">Review notes (required)<textarea className={input} name="notes" maxLength={4000} required/></label>
+      <label className="block">Override reason (required for revision or rejection)<textarea className={input} name="reason" maxLength={4000}/></label>
       <button className={button}>Record decision</button>
     </form>)}
   </main>;

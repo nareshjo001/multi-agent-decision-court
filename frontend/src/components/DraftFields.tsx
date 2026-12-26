@@ -62,7 +62,7 @@ export function routeDescription(route = 'verified') {
 
 export function ProviderBanner({ scope }: {scope: ProviderScope}) {
   return <div className="rounded-xl border border-amber-400/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-200 break-words">
-    <strong>{scope.mode === 'DEMO' ? 'DEMO · Simulated output' : 'LIVE provider configured'}</strong>
+    <strong>{scope.mode === 'DEMO' ? 'DEMO · Local checks and optional simulated advice' : 'LIVE provider configured'}</strong>
     <span className="ml-3">{scope.provider} / {scope.model} · {scope.destination}</span>
     <p className="mt-1 text-xs">Only confirmed decision fields and selected excerpts enter the review. The server stores drafts and history. Assigned reviewers see a summary and any evidence you explicitly share. Check any wording copied into the fields.</p>
   </div>;
@@ -76,7 +76,37 @@ type ProofEdit = {
   statement?: string;
 };
 
-export function ReviewDraft({ item, scope, onConfirmed }: {
+function TargetPreview({form, change}: {form:FormState; change:(form:FormState)=>void}) {
+  const {target_metric, units, claims, hard_requirements, constraints} = form;
+  const request = JSON.stringify(toDraft({target_metric, units, claims, hard_requirements, constraints}));
+  const [preview, setPreview] = useState<{request:string; result?:Awaited<ReturnType<typeof apiClient.previewTarget>>}>();
+  useEffect(() => {
+    if (!target_metric?.trim()) return;
+    let current = true;
+    const timer = window.setTimeout(() => {
+      apiClient.previewTarget(JSON.parse(request)).then(result => {
+        if (current) setPreview({request, result});
+      }).catch(() => {if (current) setPreview({request});});
+    }, 200);
+    return () => {current = false; window.clearTimeout(timer);};
+  }, [request, target_metric]);
+  if (!target_metric?.trim()) return null;
+  if (preview?.request !== request) return <p>Checking target…</p>;
+  const check = preview.result;
+  if (!check) return <p className="text-amber-200">Target unresolved. Check the comparator, units and connection. Try p95 latency &lt; 175 ms.</p>;
+  function add(key:'claims'|'hard_requirements') {
+    if (check) change({...form, [key]:[...splitLines(form[key]), check.limit].join('\n')});
+  }
+  return <div className="flex flex-wrap items-center gap-3 text-indigo-200">
+    <strong>{check.limit}</strong>
+    {check.claim ? 'Matching claim' : <button type="button" className="underline" onClick={() => add('claims')}>Use this target as a claim</button>}
+    {check.hard ? 'Mandatory limit' : <button type="button" className="underline" onClick={() => add('hard_requirements')}>Also require this limit</button>}
+    {!check.claim && !check.hard && <span className="text-amber-200">No matching check yet. Edit the fields below or leave unresolved.</span>}
+  </div>;
+}
+
+export function ReviewDraft({ item, scope, active, onConfirmed }: {
+  active: boolean;
   item: CaseResponse; scope: ProviderScope; onConfirmed: () => void;
 }) {
   const d = item.data;
@@ -88,19 +118,24 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
   const [included, setIncluded] = useState<string[]>(() => d.confirmed &&
     (Object.keys(scope) as (keyof ProviderScope)[]).every(k => d.provider_scope?.[k] === scope[k]) ? d.included_evidence_ids :
     scope.mode === 'DEMO' && d.included_evidence_ids?.length ? d.included_evidence_ids :
-    scope.mode === 'DEMO' ? d.evidence.filter(e => e.metadata?.origin === 'narrative').map(e => e.evidence_id) : []);
+    []);
   const [links, setLinks] = useState<string[][]>(() => d.claims.map(c => c.source_evidence_ids ?? []));
   function updateForm(next: FormState) {
     const previous = splitLines(form.claims);
     const after = splitLines(next.claims);
-    if (previous.length !== after.length) {
-      setLinks(after.map(text => links[previous.indexOf(text)] ?? []));
+    if (form.claims !== next.claims) {
+      setLinks(after.map((text, i) => {
+        const index = previous.indexOf(text);
+        if (index >= 0) return links[index] ?? [];
+        return previous.length === after.length && !after.includes(previous[i]) ? links[i] ?? [] : [];
+      }));
     }
     setForm(next);
   }
   const [priority, setPriority] = useState(d.comparison_priority || '');
   const [complexity, setComplexity] = useState(d.complexity_reason || '');
 
+  const [reset, setReset] = useState(false);
   const version = useRef(item.version);
   useEffect(() => {
     if (version.current === item.version) return;
@@ -108,16 +143,18 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
 
     if (d.confirmed) {
       setForm(fromDraft(d));
+      setReset(false);
       setProof({});
       setLinks(d.claims.map(c => c.source_evidence_ids ?? []));
       setIncluded(d.included_evidence_ids);
     } else {
       const available = new Set(d.evidence.map(e => e.evidence_id));
       setIncluded(ids => ids.filter(id => available.has(id)));
-      setLinks(prior => prior.map(ids => ids.map(id => {
-        if (available.has(id)) return id;
-        return d.evidence.find(e => e.metadata?.replaces === id)?.evidence_id || '';
-      }).filter(Boolean)));
+      setLinks(prior => prior.map(ids => ids.filter(id => available.has(id))));
+      // Retain edited wording but never transfer a proof decision onto a new snapshot.
+      setProof(previous => Object.fromEntries(Object.entries(previous)
+        .map(([key, edit]) => [key, {statement:edit.statement}])));
+      setReset(true);
     }
     // New excerpts added while editing stay excluded until explicitly selected.
   }, [item.version, d]);
@@ -156,37 +193,40 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
     } finally { setBusy(false); }
   }
   return <form className="space-y-6 rounded-2xl border border-slate-800 bg-slate-900 p-6" onSubmit={confirm}>
-    <ProviderBanner scope={scope}/>
+
     <div>
       <h2 className="text-xl font-bold">Review the decision · Version {item.version}</h2>
-      <p className="mt-2 text-sm text-slate-400">Add sources in Evidence. Check each new excerpt to include it. Check supplied fields and suggestions, then confirm a new version. Empty optional fields stay unknown.</p>
+      <section className="mt-3 space-y-2 rounded-xl border border-indigo-400/40 bg-indigo-950/60 p-4 text-sm [overflow-wrap:anywhere]">
+        <p role="status" className="font-semibold">1 · Select sources ({selected.length} of {d.evidence.length} excerpts) → 2 · Confirm inputs → 3 · Review decision</p>
+        {!selected.length && <p className="text-amber-200">No sources selected. Continue only to review gaps. Approval needs evidence.</p>}
+        {(reset || (!d.confirmed && d.evidence.some(e => e.metadata?.replaces))) &&
+          <p role="alert">Sources changed. Check new excerpts, claim links and dependency decisions again. Replacements need fresh selection.</p>}
+        <div className="flex flex-wrap gap-4">
+          <button className="underline" type="button" onClick={() => document.getElementById('source-step')?.focus()}>Review source selection</button>
+          <button className="underline" type="button" onClick={() => document.getElementById('confirm-step')?.focus()}>Check edits and confirm</button>
+        </div>
+        {d.title === 'Guided review · Redis or index' && <p>Try baseline.txt (current speed), redis.txt (low load) and operations.txt (effort). Then add index-speed.txt and index-freshness.txt, or choose all five individually now.</p>}
+        <p>{form.current_system || 'Unknown baseline'} → {form.proposed_decision} · {form.workload || 'Unknown load'} · Alternatives · {form.alternatives || 'None'}</p>
+        <p>Mandatory · {[...splitLines(form.hard_requirements), ...splitLines(form.constraints)].join(' · ') || 'None'}</p>
+        <p>Claims · {claims.join(' · ') || 'None. Add a measurable claim to resolve this review.'}</p>
+        {active && <TargetPreview form={form} change={updateForm}/>}
+        {form.known_gaps && <p className="text-amber-200">Unresolved · {splitLines(form.known_gaps).join(' · ')}</p>}
+        {claims.some((_, i) => !links[i]?.some(id => included.includes(id))) &&
+          <p>Without direct links · {claims.filter((_, i) => !links[i]?.some(id => included.includes(id))).join(' · ')}. Selected excerpts can still be checked.</p>}
+        <p>{d.confirmed ? 'Previously confirmed' : 'Supplied'} fields are editable. Check suggestions or clear them. Only approved evidence can verify a claim.</p>
+      </section>
       {d.raw_text && <details className="mt-3 text-sm text-indigo-300">
         <summary className="cursor-pointer">Original narrative · saved with this draft</summary>
         <pre className="mt-3 whitespace-pre-wrap break-words text-slate-300">{d.raw_text}</pre>
       </details>}
     </div>
-    <details className="rounded-lg border border-indigo-400/30 p-4 text-sm text-slate-300">
-      <summary className="cursor-pointer font-medium text-indigo-200">How the court checks a limit</summary>
-      <p className="mt-3">Use one limit per line. For example, enter <code>Cost &lt;= 10</code> as a hard requirement and add <code>Cost = 11</code> as evidence. This blocks approval.</p>
-      <p className="mt-3">For <code>p95 latency &lt;= 200 ms</code>, add a measurement with the same workload, units and percentile. Link it to the claim below. On separate lines, enter <code>Current | p95 latency = 250 ms</code> and <code>p95 latency = 180 ms</code>.</p>
-      <p className="mt-3">This bounded check covers cost (including explicit support or transfer scope), latency, staleness, age, replica lag, throughput, restart survival, duplicate charges, prior reader failures and operational steps. Use whole numbers for incident counts. For immediate freshness, use <code>Staleness &lt;= 0 ms</code> with a dated measurement, workload, environment, time window and test method. Label alternative readings with their exact option name followed by a vertical bar. Unmatched text stays unverified.</p>
-    </details>
-    {d.title === 'Guided review · Redis or index' && <aside className="rounded-lg bg-indigo-950 p-4 text-sm">
-      First include the baseline, Redis and operations excerpts. Check the load mismatch.
-      Then review this draft again with both index measurements included. Open What changed and
-      tighten the hard latency requirement from 200 to 100 ms. Compare the saved decisions.
-    </aside>}
-    <p className="text-sm text-slate-300">Unresolved assumptions and gaps block approval.
-      For a nonblocking note, use “Informational: note because reason”. For a support charge,
-      specify “Monthly cost including support &lt;= $10” or “Monthly cost excluding support &lt;= $10”.</p>
-    <DraftFields form={form} change={updateForm} inferred={d.inferred_fields} adding={!!d.assumptions.length}/>
-    {(!form.target_metric?.trim() || !form.workload?.trim()) &&
-      <p className="text-sm text-amber-300">If performance determines this choice, specify the target and workload. You can continue with these unknown.</p>}
-    <h3 className="font-semibold">Include in this review · {selected.length} of {d.evidence.length} excerpts</h3>
+    <ProviderBanner scope={scope}/>
+    <h3 id="source-step" tabIndex={-1} className="scroll-mt-24 font-semibold">Source selection · add files in Evidence & Documents</h3>
     {d.evidence.map(e => <details key={e.evidence_id} open={!included.includes(e.evidence_id)} className="rounded-lg border border-slate-700 p-3">
-      <summary className="cursor-pointer break-words text-sm">{included.includes(e.evidence_id) ? 'Included' : 'Excluded'} · {e.source_reference}</summary>
+      <summary className="cursor-pointer break-words text-sm">{included.includes(e.evidence_id) ? 'Included' : 'Excluded'} · {e.source_reference} {e.metadata?.workload && ' · ' + e.metadata.workload}</summary>
       <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={included.includes(e.evidence_id)}
         onChange={ev => {
+          if (!ev.target.checked) setLinks(old => old.map(ids => ids.filter(id => id !== e.evidence_id)));
           setIncluded(ev.target.checked ? [...included, e.evidence_id] : included.filter(id => id !== e.evidence_id));
         }}/>Include this excerpt</label>
       <p className="my-2 text-xs text-slate-400">{e.provenance_reason}</p>
@@ -194,6 +234,20 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
       <pre className="mt-3 max-h-52 overflow-auto whitespace-pre-wrap text-xs">{e.content}</pre>
     </details>)}
     {!selected.length && <p className="text-sm text-amber-300">Without a selected source, the result will be insufficient evidence.</p>}
+
+    <details className="rounded-lg border border-indigo-400/30 p-4 text-sm text-slate-300">
+      <summary className="cursor-pointer font-medium text-indigo-200">How the court checks a limit</summary>
+      <p className="mt-3">Use one limit per line. For example, enter <code>Cost &lt;= 10</code> as a hard requirement and add <code>Cost = 11</code> as evidence. This blocks approval.</p>
+      <p className="mt-3">For <code>p95 latency &lt;= 200 ms</code>, add a measurement with the same workload, units and percentile. Link it to the claim below. On separate lines, enter <code>Current | p95 latency = 250 ms</code> and <code>p95 latency = 180 ms</code>.</p>
+      <p className="mt-3">This bounded check covers cost (including explicit support or transfer scope), latency, staleness, age, replica lag, throughput, restart survival, duplicate charges, prior reader failures and operational steps. Use whole numbers for incident counts. For immediate freshness, use <code>Staleness &lt;= 0 ms</code> with a dated measurement, workload, environment, time window and test method. Label alternative readings with their exact option name followed by a vertical bar. Unmatched text stays unverified.</p>
+    </details>
+
+    <p className="text-sm text-slate-300">Unresolved assumptions and gaps block approval.
+      For a nonblocking note, use “Informational: note because reason”. For a support charge,
+      specify “Monthly cost including support &lt;= $10” or “Monthly cost excluding support &lt;= $10”.</p>
+    <DraftFields form={form} change={updateForm} inferred={d.inferred_fields} adding={!!d.assumptions.length}/>
+    {(!form.target_metric?.trim() || !form.workload?.trim()) &&
+      <p className="text-sm text-amber-300">If performance determines this choice, specify the target and workload. You can continue with these unknown.</p>}
     {!!d.assumptions.length && <section className="space-y-3">
       <h3 className="font-semibold">Decision dependencies</h3>
       <p className="text-sm text-slate-300">Existing assumptions stay with the case. A full audit can support an exact statement.
@@ -284,7 +338,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
           onChange={e => {setComplexity(e.target.value);}}/>
       </label>
     </details>
-    <p className="text-sm text-slate-300">Changes since opening this version · {[
+    <p tabIndex={-1} id="confirm-step" className="scroll-mt-24 text-sm text-slate-300">Changes since opening this version · {[
       ...changed.map(k => labels[k]), ...Object.keys(proof).map(id => 'Dependency ' + id),
       ...(priority !== (d.comparison_priority || '') || complexity !== (d.complexity_reason || '') ? ['Comparison'] : []),
       ...(JSON.stringify(included) !== JSON.stringify(d.included_evidence_ids) ? ['Included evidence'] : []),
@@ -292,6 +346,7 @@ export function ReviewDraft({ item, scope, onConfirmed }: {
     ].join(' · ') || 'No edits'}</p>
     <p role="status" className="text-sm text-indigo-200">{routeDescription()} After the review you can challenge one open dependency or reasoning claim.</p>
     {error && <p role="alert" className="text-rose-300">{String(error)}</p>}
-    <button disabled={busy} className={actionStyle}>{busy ? 'Saving…' : 'Confirm and open court'}</button>
+    {!selected.length && <p className="text-amber-200">Confirming with zero sources will leave proof unresolved.</p>}
+    <button disabled={busy} className={actionStyle}>{busy ? 'Saving…' : 'Confirm inputs'}</button>
   </form>;
 }

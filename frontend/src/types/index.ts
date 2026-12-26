@@ -342,7 +342,7 @@ export interface SensitivityData {
 }
 
 export type Portfolio = {
-  items: (Pick<CaseResponse, 'case_id' | 'version' | 'title' | 'problem' | 'proposed_decision' | 'state'> & {updated_at: string; meaning?: string})[];
+  items: (Pick<CaseResponse, 'case_id' | 'version' | 'title' | 'problem' | 'proposed_decision' | 'state'> & {updated_at: string; meaning?: string; recommendation?: string})[];
   counts: Record<string, number>;
   total: number;
 };

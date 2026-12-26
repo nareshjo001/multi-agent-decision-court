@@ -1,5 +1,6 @@
 import React, {useState} from 'react';
 import {ArrowDown, Network} from 'lucide-react';
+import {observations, readingLabel, roleName} from './ReviewTrace';
 import {GraphData, ReviewState} from '../types';
 
 type Props = {
@@ -23,6 +24,8 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
   const edges = graph.edges.filter(e => [e.source,e.target].includes(node.id));
   const dependency = review?.obligations?.find(a => a.assumption_id === node.id);
   const row = review?.checks.find(c => c.target_id === node.id);
+  const paths = review && row ? observations(review).filter(group =>
+    group.roles.some(role => role.row.target_id === row.target_id)) : [];
   const selection = review?.selection?.[node.id];
   const dispute = review?.disputes?.find(d => d.target_id === node.id);
   const roles = Object.entries(review?.tasks || {}).filter(([,t]) => t.targets.includes(node.id) && t.status !== 'skipped');
@@ -60,18 +63,18 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
     <div className="flex flex-wrap gap-2">{types.map(t => <button key={t} aria-pressed={t === type}
       className="rounded-lg bg-slate-800 px-3 py-2 text-xs aria-pressed:bg-indigo-600" onClick={() => filter(t)}>{t}</button>)}</div>
     <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-      <div className="min-w-0 rounded-xl border border-slate-800 p-3">
+      <div className="order-last min-w-0 rounded-xl border border-slate-800 p-3 lg:order-first">
         <input type="search" aria-label="Filter nodes" placeholder="Find a node or ID" value={search}
           onChange={e => setSearch(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 text-sm"/>
         <ul aria-label="Graph nodes" className="mt-2 max-h-72 space-y-2 overflow-y-auto p-1 lg:max-h-[34rem]">
           {visible.map(n => <li key={n.id}>
             <button aria-pressed={n.id === node.id} onClick={() => select(n.id)}
               className="w-full rounded-lg border border-slate-800 bg-slate-900 p-3 text-left hover:border-indigo-400 aria-pressed:border-indigo-400 aria-pressed:bg-indigo-950">
-              <span className="block truncate font-mono text-xs text-indigo-300">{n.node_type} · {n.id}</span>
-              <span className="mt-1 line-clamp-2 break-words text-sm">{n.label}</span>
+              <span className="block truncate font-mono text-xs text-indigo-300">{n.node_type} · {n.id.slice(-6)}</span>
+              <span className="mt-1 break-words text-sm">{n.label}</span>
               {affected.has(n.id) && <span className="mr-2 text-xs text-amber-200">Affected</span>}
               {impact?.reused.includes(n.id) && <span className="mr-2 text-xs text-emerald-200">Reused</span>}
-              {n.properties.status && <span className="text-xs text-slate-400">{n.properties.status}</span>}
+              {n.properties.status && <span className="ml-2 text-xs text-slate-400">{n.properties.status}</span>}
             </button>
           </li>)}
         </ul>
@@ -79,9 +82,19 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
       </div>
       <div className="min-w-0 space-y-4 break-words rounded-xl border border-slate-700 bg-slate-900 p-5 text-sm">
         <div className="rounded-lg border border-indigo-400/50 bg-indigo-500/10 p-4">
-          <p className="break-all font-mono text-xs text-indigo-200">{node.node_type} · {node.id}</p>
+          <details className="break-all text-xs text-indigo-200"><summary>{node.node_type} · Identifier</summary>{node.id}</details>
           <h3 id="node-heading" tabIndex={-1} className="my-2 text-lg font-semibold">{node.label}</h3>
-          {row && <p>{row.status} · {review?.label || 'Review incomplete'}</p>}
+          {row && <p>{roleName(row)} · Proposal · {row.status} · {review?.label || 'Review incomplete'}</p>}
+          {paths.map(({ref, roles}, i) => <div key={i} className="mt-3 space-y-2 rounded-lg bg-slate-950 p-3">
+            <strong>{readingLabel(ref)}</strong>
+            <button className={'block ' + link} onClick={() => onEvidence(ref.evidence_id, Number(ref.location.quote_line), ref.snapshot)}>
+              {ref.location.path || ref.evidence_id} · line {ref.location.quote_line} {ref.location.workload && ' · ' + ref.location.workload}
+            </button>
+            {roles.map(({row: target, result}) => <button key={target.target_id} aria-pressed={target.target_id === node.id}
+              className={'block aria-pressed:font-bold ' + link} onClick={() => select(target.target_id)}>
+              {roleName(target)} · {result} {target.label}{target.conflict && ' · conflicting evidence'}
+            </button>)}
+          </div>)}
           {review?.reason && <p className="mt-2 text-slate-300">{review.reason}</p>}
           {dependency && <div className="space-y-2 text-sm">
             <strong>Dependency · {dependency.status}</strong>
@@ -99,12 +112,14 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
           {row.context?.map((note,i) => <button key={i} className={'block break-words ' + link}
             onClick={() => onEvidence(note.evidence_id, note.line, note.snapshot)}>
             {note.purpose || 'Context'} · {note.reason} · {note.evidence_id} line {note.line} · {note.quote}</button>)}
+          {!!row.citations.length && <details><summary>Individual evidence links</summary>
           {row.citations.map((ref,i) => <div key={i} className="rounded-lg bg-slate-950 p-3">
             <p className={['CONTRADICTS','VIOLATES'].includes(ref.relation) ? 'text-rose-300' : 'text-emerald-300'}>{ref.relation} · {ref.reason}</p>
             <blockquote className="my-2 border-l-2 border-indigo-400 pl-3">{ref.quote}</blockquote>
             <button className={link} onClick={() => onEvidence(ref.evidence_id, Number(ref.location.quote_line), ref.snapshot)}>
               Open {ref.location.path || ref.evidence_id} · line {ref.location.quote_line}</button>
           </div>)}
+          </details>}
           {limitations.map((l,i) => <p key={i} className="text-amber-200">{l}</p>)}
           {dispute && <p className="rounded-lg border border-amber-300/30 p-3 text-amber-200">Dispute · {dispute.uncertainty || dispute.concession} · {dispute.stop}</p>}
           {!!roles.length && <p className="text-slate-300">Reviewers · {roles.map(([r]) => r.replace(/_/g,' ')).join(', ')}</p>}

@@ -13,7 +13,7 @@ from app.evidence.doc_ingestion import (
     DocumentParser, Rejected, check_path, FILE_LIMIT, TOTAL_BYTES, TOTAL_TEXT,
     MAX_SOURCES, MAX_EXCERPTS,
 )
-from app.intake import Submission, Confirmation, SourceInfo, build_case, check_fields, confirm
+from app.intake import Draft, Submission, Confirmation, SourceInfo, build_case, check_fields, confirm
 from app.models.database import get_db
 from app.models.db_models import CaseAccessDB, CaseDB, CaseVersionDB, AuditLogDB
 from app.schemas.entities import DecisionCase
@@ -71,6 +71,24 @@ async def save(db, case, event, **details):
     await db.commit()
 
 
+@router.post("/preview/target")
+def preview_target(draft: Draft):
+    """Compute suggestions only. No evidence, persistence or model access."""
+    from app.decision_graph.review import equivalent_limit, target_limits
+    try:
+        check_fields(draft)
+    except Rejected as exc:
+        raise HTTPException(422, str(exc)) from exc
+    goal = draft.target_metric or ""
+    options = target_limits(goal, draft.units)
+    numeric = {key for key in options if isinstance(key, tuple)}
+    if not numeric:
+        raise HTTPException(422, "Use one supported limit with a comparator and units.")
+    return dict(limit=goal if equivalent_limit(goal) in numeric else f"{goal} {draft.units}",
+                claim=any(equivalent_limit(c) in numeric for c in draft.claims),
+                hard=any(equivalent_limit(c) in numeric for c in draft.hard_requirements + draft.constraints))
+
+
 @router.post("", status_code=201)
 async def create_case(req: Submission, db: AsyncSession = Depends(get_db)):
     try:
@@ -107,6 +125,8 @@ async def list_cases(offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, 
             details = json.loads(last)
             if details.get("version") == item["version"] and details.get("meaning"):
                 item["meaning"] = details["meaning"]
+                if details.get("recommendation"):
+                    item["recommendation"] = details["recommendation"]
     return {"items": items, "counts": counts, "total": sum(counts.values())}
 
 

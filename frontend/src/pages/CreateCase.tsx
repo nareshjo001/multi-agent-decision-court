@@ -70,7 +70,7 @@ export function CreateCase() {
   return <main className="mx-auto max-w-4xl space-y-6 px-5 py-10">
     <p className="text-xs uppercase tracking-widest text-indigo-300">Technical decision review</p>
     <h1 className="text-3xl font-bold">What change are you considering?</h1>
-    <p className="text-sm text-slate-300">Set a target such as p95 latency below 150 ms. Put non-negotiable limits in Hard requirements. Add actual observations as evidence in the draft. Leave unknowns blank.</p>
+    <p className="text-sm text-slate-300">Set a target such as p95 latency below 150 ms. In the draft, choose “Use this target as a claim” once. Put non-negotiable limits in Hard requirements. Add actual observations as evidence in the draft. Leave unknowns blank.</p>
     <details className="space-y-2 rounded-xl border border-slate-700 p-4 text-sm text-slate-300">
       <summary className="cursor-pointer font-semibold text-indigo-200">How to review a decision and protect your data</summary>
       <p>Use synthetic data. Drafts and uploads go to the application server. On a local demo, anyone with access acts as the same reviewer.</p>
@@ -93,7 +93,7 @@ export function CreateCase() {
           <textarea className={inputStyle} rows={13} required value={raw} placeholder={example} onChange={e => setRaw(e.target.value)}/>
         </label>
         <div className="flex flex-wrap justify-between gap-3 text-sm text-slate-400">
-          <span>The narrative sample has a missing benchmark. Use the guided example for a measured comparison.</span>
+          <span>Check suggested fields and unresolved phrases. Narrative text alone proves nothing. Use the guided example for a measured comparison.</span>
           <button type="button" className="text-indigo-300" onClick={() => setRaw(example)}>Use sample</button>
         </div>
       </>}

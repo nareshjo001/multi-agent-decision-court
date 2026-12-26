@@ -29,6 +29,9 @@ if (secureOrigin) {
 const trialPath = (id: string, run: string) => API_BASE + '/cases/' + id + '/runs/' + run;
 
 export const apiClient = {
+  async previewTarget(draft: DraftInput): Promise<{limit:string; claim:boolean; hard:boolean}> {
+    return (await axios.post(API_BASE + '/cases/preview/target', draft)).data;
+  },
   async profile(): Promise<Profile> {
     const profile = (await axios.get<Profile>(API_BASE + '/auth/me')).data;
     if (profile.authenticated) axios.defaults.headers.common['X-Court-Context'] = profile.context;

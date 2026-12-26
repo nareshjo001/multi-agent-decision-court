@@ -147,7 +147,11 @@ async def submit(db, case_id, req):
         raise HTTPException(409, "Recommendation already reviewed or replaced.")
     row = HumanReviewDB(review_id=generate_id("REV"), case_id=case_id, reviewer_id=actor().user_id,
                         action=req.action.value, notes=req.notes.strip(), override_reason=reason or None)
+    saved = json.loads(run.snapshot_json).get("verdict") or {}
+    assessment = saved.get("review") or {}
     db.add_all([row, runs.audit(run, "HUMAN_REVIEW_" + row.action,
+                               recommendation=assessment.get("selected_option") or assessment.get("label")
+                               or saved.get("verdict") or "Historical assessment",
                                meaning=decision(run, row)["meaning"],
                                review_id=row.review_id, verdict_id=run.verdict_id)])
     await db.commit()

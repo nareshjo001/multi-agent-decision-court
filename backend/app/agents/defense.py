@@ -51,7 +51,7 @@ class DefenseAgent:
     @staticmethod
     def answer(row, supporting, adverse):
         facts = [f"{r['reason']} [{r['evidence_id']} line {r['location']['quote_line']}]" for r in supporting]
-        response = " ".join(facts) or "No verified measurement supports this target."
+        response = " ".join(facts) or f"No comparable passing result for the proposal on {row['label']}."
         if adverse:
             response += " Concede the adverse reading. A favorable result cannot erase it."
         return Argument(side="DEFENSE", title="Response on " + row["label"],

@@ -1,6 +1,46 @@
 import React from 'react';
 import { ReviewState } from '../types';
 
+export function recordedMode(review?: ReviewState) {
+  if (!review) return 'Saved mode and attempts unknown';
+  const note = review.challenge;
+  if (note?.simulated && note.attempts === 0 && !review.calls?.length)
+    return 'Simulated specialist example · local fixture · 0 external attempts';
+  if (review.route === 'verified' && review.calls?.length === 0)
+    return 'Local evidence checks · 0 model requests';
+  if (review.calls?.length)
+    return 'Recorded attempts · ' + review.calls.length + ' · ' +
+      review.calls.map(call => [call.mode || 'Mode unknown', call.model, call.status].join(' · ')).join(', ');
+  const attempts = note?.attempts ?? review.calls?.length ?? 'unknown';
+  return (review.route || 'Saved mode unknown') + ' · Model attempts · ' + attempts;
+}
+
+type Check = ReviewState['checks'][number];
+type Reading = Check['citations'][number];
+
+export function readingLabel(ref: Reading) {
+  if (!ref.option) return 'Option unknown · ' + ref.quote;
+  return ref.quote.split('|')[0].trim() === ref.option ? ref.quote : ref.option + ' · ' + ref.quote;
+}
+
+export function observations(review: ReviewState) {
+  const groups = new Map<string, {ref: Reading; roles: {row: Check; result: string}[]}>();
+  for (const row of review.checks) {
+    for (const ref of row.citations) {
+      const key = JSON.stringify([ref.source_id, ref.evidence_id, ref.snapshot, ref.revision,
+        ref.location, ref.option, ref.quote]);
+      const group = groups.get(key) || {ref, roles: [] as {row: Check; result: string}[]};
+      const result = ref.meets == null ? ref.relation : ref.meets ? 'meets' : 'misses';
+      group.roles.push({row, result});
+      groups.set(key, group);
+    }
+  }
+  return [...groups.values()].sort((a, b) =>
+    Number(b.ref.option === review.selected_option) - Number(a.ref.option === review.selected_option));
+}
+
+export const roleName = (row: Check) => row.hard ? 'Hard requirement' : row.kind === 'claim' ? 'Claim' : 'Requirement';
+
 export function ImpactSummary({review}: {review: ReviewState}) {
   const impact = review.impact;
   if (!impact) return null;
@@ -72,7 +112,7 @@ export function ReviewTrace({ review, onInspect, onEvidence }: {
         ? 'text-rose-300' : row.status === 'UNKNOWN' ? 'text-amber-200' : 'text-emerald-300';
       return <article key={row.target_id} className="space-y-2 rounded-xl border border-slate-800 bg-slate-950 p-4">
         <div className="flex flex-wrap justify-between gap-2 text-xs font-medium uppercase tracking-wide">
-          <span className="text-slate-400">{row.hard ? 'Hard requirement' : row.kind}</span>
+          <span className="text-slate-400">{roleName(row)}</span>
           <span className={color}>{row.status}{row.conflict && ' · conflicting readings'}</span>
         </div>
         <h4 className="break-words font-medium">{row.label}</h4>
@@ -84,7 +124,7 @@ export function ReviewTrace({ review, onInspect, onEvidence }: {
         {row.gaps.map((gap, i) => <p key={i} className="text-sm text-amber-200">{gap}</p>)}
         {row.citations.map((ref, i) => <details key={i} className="rounded-lg bg-slate-900 px-3 py-2 text-sm">
           <summary className="cursor-pointer break-words">
-            <span className="mr-2 font-mono text-xs text-indigo-300">{ref.relation}</span>{ref.reason}
+            <span className="mr-2 font-mono text-xs text-indigo-300">{ref.relation}</span>{ref.location.path} · line {ref.location.quote_line} · {ref.reason}
           </summary>
           <blockquote className="my-3 whitespace-pre-wrap break-words border-l-2 border-indigo-500 pl-3">{ref.quote}</blockquote>
           {onEvidence && ref.location.quote_line && <button className="underline text-indigo-200"

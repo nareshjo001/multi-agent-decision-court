@@ -182,6 +182,10 @@ async function exercise(page) {
   await button('Decision').click();
   await page.getByRole('heading', {name: 'Simpler alternative available'}).waitFor();
   await visible('Selected option · Index only');
+  await visible('Local evidence checks · 0 model requests');
+  await button('Objections and responses').press('Enter');
+  await visible('No optional challenge ran');
+  await button('Decision').press('Enter');
   await capture('Simpler-winner');
   const download = page.waitForEvent('download');
   await button('Download Markdown ADR').click();
@@ -224,7 +228,7 @@ async function exercise(page) {
   const excludedInputs = page.locator('details[open]').getByLabel('Include this excerpt');
   for (const _ of await excludedInputs.all()) await excludedInputs.first().check();
   await visible('7 of 7 excerpts');
-  await button('Confirm and open court').press('Enter');
+  await button('Confirm inputs').press('Enter');
   const selectiveReply = page.waitForResponse(r => r.url().includes('/court/start'));
   await button('Review decision').press('Enter');
   const selective = (await (await selectiveReply).json()).verdict.review;
@@ -263,7 +267,7 @@ async function exercise(page) {
   await page.getByLabel('Dependency statement').waitFor();
   for (const field of await page.getByLabel('Include this excerpt').all()) await field.check();
   const saving = page.waitForResponse(r => r.url().endsWith('/confirm'));
-  await button('Confirm and open court').click();
+  await button('Confirm inputs').click();
   assert.equal((await saving).status(), 200);
   const saved17 = await post(path17 + '/court/start');
   const proof = saved17.verdict.review.obligations[0].citation;
@@ -320,7 +324,7 @@ async function exercise(page) {
   await page.getByLabel('Supporting line').selectOption('1');
   await page.getByLabel('Why this line covers').fill('All clients checked during the rehearsal');
   const savedLogin = page.waitForResponse(r => r.url().endsWith('/confirm'));
-  await button('Confirm and open court').click();
+  await button('Confirm inputs').click();
   assert.equal((await savedLogin).status(), 200);
   const loginTrial = await post(loginPath + '/court/start');
   assert.equal(loginTrial.verdict.review.outcome, 'JUSTIFIED');
@@ -349,7 +353,7 @@ async function exercise(page) {
   await visible('Local verification only');
   assert.equal(await page.locator('#review-mode').count(), 0);
   const saved19 = page.waitForResponse(r => r.url().endsWith('/confirm'));
-  await button('Confirm and open court').press('Enter');
+  await button('Confirm inputs').press('Enter');
   assert.equal((await saved19).status(), 200);
   const localResponse = page.waitForResponse(r => r.url().includes('/court/start'));
   await button('Review decision').press('Enter');
@@ -364,6 +368,7 @@ async function exercise(page) {
   assert(await page.getByLabel('Affected group').evaluate(el => document.activeElement === el &&
     (getComputedStyle(el).outlineStyle !== 'none' || getComputedStyle(el).borderColor !== 'rgb(51, 65, 85)')));
   assert.equal(await target.locator('option').count(), 3);
+  await visible('Simulated specialist example');
   await button('Cancel challenge').press('Enter');
   assert.equal((await get(path19 + '/runs')).runs.length, 1);
   await button('Choose an optional challenge').press('Enter');

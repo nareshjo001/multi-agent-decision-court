@@ -63,7 +63,7 @@ The ordinary review, graph, saved history, exports and What-If make zero model r
 
 1. Create a decision case. Review the extracted or manual fields, split claims and requirements onto separate lines, and correct the draft. A claim is a statement about the proposal. A hard requirement sets a limit for every option.
 2. In Evidence & Documents, preview a selected file, pasted excerpt or measurement. Include the workload, environment, time window, method, units, observation date and percentile where applicable. Approve the excerpts in the draft and review the links before confirming.
-3. Choose **Confirm and open court**, then **Review decision**. Open the recommendation, measured lines, simpler options and next test. Expand the checks or inspect a dependency in the graph. A missing measurement remains unknown.
+3. Choose **Confirm inputs**, then **Review decision**. Open the recommendation, measured lines, simpler options and next test. Expand the checks or inspect a dependency in the graph. A missing measurement remains unknown.
 4. Edit or replace evidence in a new version. The next trial searches the approved excerpts again and can reuse unchanged verified checks. Comparisons and final policy run again. A full recheck is available in the courtroom.
 5. What-If changes one reviewed limit, numeric workload, assumption or evidence availability at a time. A separate claim keeps its own threshold. Adopting a scenario creates an unconfirmed draft. Run history preserves the original review.
 6. Record the human decision and download the Markdown architecture decision record for the selected completed trial. A later human decision adds review history to the export. A scenario report is hypothetical. A failed trial cannot be signed off.
@@ -93,6 +93,10 @@ The reader accepts selected PDF, DOCX, text, log, JSON, code and configuration e
 
 ## Reviewing a change
 
+Use **Review progress** to inspect saved steps and **Objections and responses** to inspect each issue. The header shows the current setup. Each saved decision shows the recorded mode separately. A simulated specialist example uses a local fixture. It supplies no proof. An older record may lack attempt information.
+
+In Quick start, enter a target such as `p95 latency < 175 ms`, open the draft and choose **Use this target as a claim**. Choose **Also require this limit** only when every option must meet it. Unclear narrative phrases need review. Compare any suggestions against the saved original and correct or clear them before confirmation.
+
 Use Quick start for a short draft, or create the guided Redis and index example. The example saves five synthetic excerpts. Select the first three and confirm. The Redis test is at the wrong load. Add the last two to the next confirmed version to see the simpler index. Under What changed, set the hard latency limit to 100 ms. The claim retains its original limit. When you add measured results for a new workload, confirm only the excerpts that apply to the new comparison. Keeping a rehearsal beside a peak test can leave a scope conflict. The old trial keeps its original evidence. Never discard an adverse reading that applies to the same conditions.
 
 Product routing `focused-v1` saves the route in each review and its replay fingerprint. Confirm `verified` for a local review with no model calls. What-If is always local. Only a completed review can open a challenge. Choose one open dependency or reasoning claim, an affected group and one approved source line or explicit missing evidence. Confirm the preview again after any change. A live challenge allows one outbound attempt with no retry or fallback. Demo advice is simulated locally. A failed challenge leaves the verified result available in history. A suggestion cannot change proof or sign off a decision.
@@ -102,6 +106,7 @@ The API rejects experimental multi-role requests by default. Historical reports 
 - Measured performance needs a workload, matching units and percentile where applicable, environment, method, date and window. Optional validity dates use YYYY-MM-DD. Check the source for qualifications and withdrawals. Recognition covers a bounded English vocabulary. A reviewer still needs to verify the underlying material.
 - For an ambiguous bill, confirm a requirement such as Monthly cost including support <= $10 or Monthly cost excluding support <= $10. Use Quoted monthly cost <= $10 with Quoted monthly cost = $8 only for a price quote. Keep the full approved invoice together. Excluding another excerpt of the same source can leave its scope unresolved.
 - Treat unknown assumptions as blocking by default. Enter “Informational: note because reason” to explain a nonblocking note. Set a comparison priority only when the team has agreed how to resolve a trade-off. A priority cannot rescue a hard breach.
+- **Trace in graph** opens the deciding check. Select a role under the measurement to compare its uses, open the filename and return with **Back to selected node**. Enter review notes for any decision and an override reason to modify or reject. Reopen a completed case on Decision to see the app and reviewer outcomes separately. Acknowledging a hold leaves the technical gap unresolved.
 - Decision opens the action and next test. Evidence & graph opens the source trail. What changed contains isolated scenarios. Save the short summary for discussion and the full Markdown record for the audit trail. Shared drafts are stored on the server. Use only synthetic data in this demonstration.
 
 ## How the court works

@@ -2,7 +2,10 @@ import React from 'react';
 import { ArgumentItem, CrossExamTurnItem, ReviewState } from '../types';
 import { ShieldAlert, ShieldCheck, Swords, Scale, AlertOctagon, CheckCircle2 } from 'lucide-react';
 
+import {recordedMode} from './ReviewTrace';
+
 interface AdversarialDebateViewProps {
+  proposal?: string;
   review?: ReviewState;
   onInspect: (id: string) => void;
   argumentsList: ArgumentItem[];
@@ -10,30 +13,39 @@ interface AdversarialDebateViewProps {
 }
 
 export const AdversarialDebateView: React.FC<AdversarialDebateViewProps> = ({
-  argumentsList, review, onInspect,
+  argumentsList, review, onInspect, proposal,
   crossExaminations,
 }) => {
   const prosArgs = argumentsList.filter((a) => a.side === 'PROSECUTION');
   const defArgs = argumentsList.filter((a) => a.side === 'DEFENSE');
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-5 [overflow-wrap:anywhere]">
+      <h2 className="text-lg font-semibold">Objections and responses</h2>
+      <p className="text-sm text-indigo-200">{review ? recordedMode(review) : 'No versioned evidence checks available'}</p>
+      {review?.route === 'verified' && !review.challenge && <p>Local checks only. No optional challenge ran.</p>}
+      {!review?.disputes?.length && <p>No paired objections recorded. See Decision for unresolved checks.</p>}
       {review?.disputes?.map(d => <div key={d.target_id} className="space-y-2 rounded-xl border border-slate-700 bg-slate-900 p-4">
         <button className="text-left font-semibold text-indigo-200 underline" onClick={() => onInspect(d.target_id)}>{d.label}</button>
+        <p>Proposal · {proposal || 'Not recorded'}</p>
+        <p>Objection · {d.objection || 'Not recorded'}</p>
+        <p>Response · {d.response || 'Not recorded'}</p>
         <p className="text-sm">{d.concession} · {d.stop}</p>
         {d.uncertainty && <p className="text-sm text-amber-200">{d.uncertainty}</p>}
       </div>)}
+      {(argumentsList.length > 0 || crossExaminations.length > 0) && <details>
+      <summary>Original arguments and recorded checks</summary>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Prosecution Side */}
         <div className="bg-red-950/20 border border-red-500/30 rounded-2xl p-6 space-y-4">
           <div className="flex items-center gap-2 pb-3 border-b border-red-500/20">
             <ShieldAlert className="w-5 h-5 text-red-400" />
-            <h3 className="text-base font-bold text-red-300">Prosecution Counsel (Opposition)</h3>
+            <h3 className="text-base font-bold text-red-300">Objections</h3>
           </div>
 
           {prosArgs.length === 0 ? (
             <div className="text-center text-slate-500 py-8 text-xs font-mono">
-              Prosecution challenges will appear once the court session executes.
+              No saved objections.
             </div>
           ) : (
             <div className="space-y-3">
@@ -59,12 +71,12 @@ export const AdversarialDebateView: React.FC<AdversarialDebateViewProps> = ({
         <div className="bg-emerald-950/20 border border-emerald-500/30 rounded-2xl p-6 space-y-4">
           <div className="flex items-center gap-2 pb-3 border-b border-emerald-500/20">
             <ShieldCheck className="w-5 h-5 text-emerald-400" />
-            <h3 className="text-base font-bold text-emerald-300">Defense Counsel (Advocate)</h3>
+            <h3 className="text-base font-bold text-emerald-300">Responses</h3>
           </div>
 
           {defArgs.length === 0 ? (
             <div className="text-center text-slate-500 py-8 text-xs font-mono">
-              Defense arguments will appear once the court session executes.
+              No saved responses.
             </div>
           ) : (
             <div className="space-y-3">
@@ -92,14 +104,14 @@ export const AdversarialDebateView: React.FC<AdversarialDebateViewProps> = ({
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2">
             <Swords className="w-5 h-5 text-amber-400" />
-            <h3 className="text-base font-bold text-white">Cross-Examination Transcript</h3>
+            <h3 className="text-base font-bold text-white">Recorded comparisons</h3>
           </div>
           <span className="text-xs font-mono text-slate-500">Module 20 Dynamic Debate</span>
         </div>
 
         {crossExaminations.length === 0 ? (
           <div className="text-center text-slate-500 py-10 text-xs font-mono">
-            No cross-examination rounds executed yet.
+            No saved comparisons.
           </div>
         ) : (
           <div className="space-y-4">
@@ -150,6 +162,7 @@ export const AdversarialDebateView: React.FC<AdversarialDebateViewProps> = ({
           </div>
         )}
       </div>
+      </details>}
     </div>
   );
 };

@@ -212,29 +212,61 @@ class ReportGenerator:
         )
 
 
+def evidence_summary(review):
+    """One entry per observation. A claim and a requirement may use different thresholds."""
+    groups = {}
+    for row in review["checks"]:
+        role = "Hard requirement" if row["hard"] else row["kind"].capitalize()
+        # Plain context excerpts have no pass/fail result and may repeat a measurement.
+        # They remain in the appendix. Scoped exclusions and workload notes belong here.
+        scope = [n for n in row.get("context", []) if n.get("purpose")]
+        for ref in row["citations"] + scope:
+            loc = ref.get("location") or {}
+            line = loc.get("quote_line") or ref.get("line")
+            key = (ref["evidence_id"], ref.get("source_id"), ref.get("snapshot"), ref.get("revision"),
+                   tuple(sorted(loc.items())), line, ref.get("option"), ref["quote"], ref.get("purpose"))
+            path = loc.get("path") or ref["evidence_id"]
+            load = " · form workload " + loc["workload"] if loc.get("workload") else ""
+            title = f"- {ref.get('option') or 'Context'} · {path} line {line}{load} · {ref['quote']}"
+            if ref.get("revision"):
+                title += " · revision " + ref["revision"]
+            _, roles = groups.setdefault(key, (title, []))
+            result = ref.get("purpose") or {True: "meets", False: "misses"}.get(ref.get("meets"), "unknown")
+            detail = ref.get("reason") if ref.get("purpose") else ""
+            roles.append(f"{role} {row['label']} ({result})" + (f" — {detail}" if detail else ""))
+    return [title + " · " + " / ".join(roles) for title, roles in groups.values()]
+
+
 def draft_adr(case, verdict):
     """Render only the saved, reconciled checks. Do not re-assess during reads."""
     review = verdict.review
     scope = case.provider_scope
-    mode = "DEMO - simulated court" if scope.get("mode") == "DEMO" else scope.get("mode", "Local")
-    if review.get("route") == "verified":
-        mode += " · local checks only"
-    rejected = review["outcome"] == "NOT_JUSTIFIED"
-    option = review.get("selected_option") or "Proposal"
-    readings = [f"- {row['label']} · {ref['reason']} {ref['evidence_id']} line {ref['location']['quote_line']} · {ref['quote']}"
-                for row in review["checks"] if not row["conflict"] for ref in row["citations"]
-                if ref["option"] == option and ((row["hard"] and not ref["meets"]) if rejected else ref["meets"])]
+    calls = review.get("calls")
+    challenge = review.get("challenge") or {}
+    mode = "Mode or attempts unknown"
+    if review.get("route") == "verified" and calls == []:
+        mode = "Local evidence checks · 0 model requests"
+    elif challenge.get("simulated") and challenge.get("attempts") == 0 and calls == []:
+        mode = "Simulated specialist example · fixture · 0 external attempts"
+    elif calls:
+        mode = "Recorded attempts · " + ", ".join(c.get("mode", "unknown") for c in calls)
+    if scope.get("mode") == "DEMO":
+        mode = "DEMO · " + mode
+    option = review.get("selected_option")
+    if not option and review["outcome"] in ("JUSTIFIED", "CONDITIONALLY_JUSTIFIED"):
+        option = case.proposed_decision
+    subject = option or case.proposed_decision
     lines = [
         f"> **{mode}** | {scope.get('model', '')} | {scope.get('destination', '')}",
         f"# Draft Architecture Decision Record — {case.title}",
         f"Case {case.case_id} · Version {case.version} · Run {review['run_id']}",
         "## Decision at a glance", f"**{review['label']}**", review["reason"],
-        *readings[:3],
-        "Strongest objection — " + review["objection"],
-        "Next test — " + review["next_check"], "Reopen when — " + review["reversal"],
+        "Recommended by the app — " + (option or "No option selected"),
+        "Proposal under review — " + case.proposed_decision,
+        *evidence_summary(review),
+        "Strongest objection — " + case.proposed_decision + " · " + review["objection"],
+        "Next test — " + subject + " · " + review["next_check"], "Reopen when — " + subject + " · " + review["reversal"],
         *["- " + gap for gap in review["unknowns"][:3]],
-        *[f"- {n.get('purpose', 'Context')} · {n['evidence_id']} line {n['line']} · {n['quote']}"
-          for row in review["checks"] for n in row.get("context", [])[:3]][:5],
         "## Technical appendix", "## Context", case.problem,
         "Priority — " + (case.comparison_priority or "No automatic trade-off"),
         "Added burden — " + (case.complexity_reason or "None specified"), f"Current system — {case.current_system or 'Unknown'}",
@@ -341,9 +373,9 @@ def draft_adr(case, verdict):
                      f"{len(record['excluded'])} excluded · {record['input_estimate']} estimated input tokens")
         lines.extend("  - " + warning for warning in record["flags"])
         lines.extend(f"  - {item['evidence_id']} · {item['reason']}" for item in record["excluded"])
-    calls = review.get("calls", [])
-    lines.append(f"Model attempts · {len(calls)}. Reserved token estimates include output headroom.")
-    for call in calls:
+    count = len(calls) if calls is not None else "unknown"
+    lines.append(f"Model attempts · {count}. Reserved token estimates include output headroom.")
+    for call in calls or []:
         usage = call.get("usage") or f"{call['input_estimate']} estimated input tokens"
         lines.append(f"- {call['role']} · {call['mode']} · {call['model']} · {call['status']} · {usage}")
     lines.extend(["## Consequences", review["consequences"], "## Unresolved checks",

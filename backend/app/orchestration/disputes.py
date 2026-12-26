@@ -99,7 +99,7 @@ def debate(review, rows, memory, fail, progress):
             target_id=key, label=row["label"], objection=challenger.statement, response=response.statement,
             objection_sources=challenger.supporting_evidence_ids, response_sources=response.supporting_evidence_ids,
             concession=("The adverse reading remains on record." if opposed else
-                        "No verified supporting result." if not supporting else "The result covers only the stated test."),
+                        "The proposal has no verified passing result for this check." if not supporting else "The result covers only the stated test."),
             uncertainty=uncertainty, stop=stop, rounds=len(turns), reconciliation=comparison.model_dump(mode="json", exclude={"reconciliation_id"})))
         review.graph.record(key, row["status"], row.get("reason", row["label"]),
                             dispute=comparison.status.value, stop=stop)

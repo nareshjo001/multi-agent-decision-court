@@ -279,6 +279,10 @@ def equivalent_limit(text):
             text.strip().lower().startswith("quoted "))
 
 
+def target_limits(goal, units):
+    return {equivalent_limit(v) for v in (goal.strip(), goal.strip() + " " + (units or ""))}
+
+
 def shortlist(rows, names, priority=""):
     """Partial order on worst observed values, with no weights or name-based tie-break."""
     candidates = [name for name in names if comparison(rows, name)
@@ -335,10 +339,10 @@ def recommend(case, rows, obligations=None):
     target_gap = None
     if case.target_metric:
         goal = case.target_metric.strip().casefold()
-        options = {equivalent_limit(v) for v in (goal, goal + " " + (case.units or ""))}
+        options = target_limits(goal, case.units)
         if not any(equivalent_limit(r["label"]) in options and (r["hard"] or r["kind"] == "claim")
                    for r in rows):
-            target_gap = "Link the stated target to a matching claim or hard requirement: " + case.target_metric
+            target_gap = "No matching check for the stated target — " + case.target_metric
             unknown.append(target_gap)
     alternatives = sorted((a.title for a in case.alternatives), key=str.casefold)
     eligible = shortlist(rows, ["Current", *alternatives], case.comparison_priority)
@@ -378,6 +382,10 @@ def recommend(case, rows, obligations=None):
         primary = latency or (missing[0] if missing else None)
         reason = (primary["label"] + " — " + primary["reason"]) if primary else unknown[-1]
         action = "Verify " + (primary["label"] if primary else unknown[-1]) + " with a linked, comparable result."
+        if not primary and (target_gap or not case.claims):
+            action = ("Add a measurable claim in Review draft, then attach a measurement at "
+                      + (case.workload or "the intended workload") + " for "
+                      + (case.target_metric or case.proposed_decision) + ".")
         if primary:
             question = next((g for g in primary["gaps"] if "?" in g), None)
             if question:

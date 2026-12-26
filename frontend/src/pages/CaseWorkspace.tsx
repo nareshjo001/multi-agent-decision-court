@@ -35,8 +35,9 @@ function Workspace({id}: {id: string}) {
   const [loaded, setLoaded] = useState<Loaded>();
   const runOffset = useRef(0);
   const [moreAudit, setMoreAudit] = useState(false);
+  const [adopted, setAdopted] = useState(0);
   const [choice, setChoice] = useState('');
-  const [tab, setTab] = useState('court');
+  const [view, setTab] = useState('');
   const [target, setTarget] = useState('');
   const [source, setSource] = useState<{id: string; line?: number; snapshot?: string}>();
   const [events, setEvents] = useState<CourtEvent[]>([]);
@@ -134,6 +135,7 @@ function Workspace({id}: {id: string}) {
     if (pending.current || runningId || choice) return;
     pending.current = true;
     setStarting(true);
+    setTab('');
     setNotice('');
     setEvents([]);
     // The existing start endpoint returns the final result. Discover its saved run while it runs.
@@ -149,7 +151,6 @@ function Workspace({id}: {id: string}) {
     try {
       await apiClient.startCourt(id, full, challengeVersion);
       setFull(false);
-      setTab('verdict');
     } catch {
       setNotice('The trial could not finish normally. Check its saved status before retrying.');
     } finally {
@@ -201,7 +202,8 @@ function Workspace({id}: {id: string}) {
     setSource(undefined);
     setChoice(value);
     setLoaded(undefined);
-    setTab(value ? 'verdict' : 'court');
+    ++generation.current;
+    setTab('');
   }
 
   if (error) return <div role="alert" className="mx-auto max-w-4xl space-x-4 p-8 text-amber-200">
@@ -222,7 +224,9 @@ function Workspace({id}: {id: string}) {
   const olderWorkloadCheck = !savedPolicy || /^scoped-observations-[1-6]$/.test(savedPolicy);
   const confirmed = ['verified','challenge'].includes(current.data.review_mode || '') && current.data.confirmed && current.data.provider_scope &&
     (Object.keys(scope) as (keyof ProviderScope)[]).every(key => current.data.provider_scope?.[key] === scope[key]);
-  const showDraft = !archived && !running && (tab === 'draft' || (tab === 'court' && !confirmed));
+  const tab = view || (running ? 'court' : legacy || trial?.status === 'COMPLETED' ? 'verdict'
+    : trial || confirmed ? 'court' : 'draft');
+  const showDraft = !archived && !running && (tab === 'draft' || (tab === 'court' && !confirmed && !trial));
   const graph = snapshot?.graph_data ?? (!archived ? current.graph : undefined);
   const editable = !running && !archived;
   const tabs = [
@@ -232,9 +236,9 @@ function Workspace({id}: {id: string}) {
   ];
   const tools = [
     {id:'draft', label:'Review draft', icon:FileText},
-    {id:'court', label:'Live Court Room', icon:Gavel},
+    {id:'court', label:'Review progress', icon:Gavel},
     {id:'evidence', label:'Evidence & Documents', icon:FileText},
-    {id:'debate', label:'Adversarial Debate', icon:Swords},
+    {id:'debate', label:'Objections and responses', icon:Swords},
   ];
   const currentRun = history.runs[0]?.version === current.version ? history.runs[0] : undefined;
   const visibleAudit = archived ? audit.filter(a => trial && (a.details.run_id === trial.run_id ||
@@ -248,7 +252,13 @@ function Workspace({id}: {id: string}) {
         </p>
         <h1 className="mt-2 break-words text-2xl font-bold">{legacy ? 'Historical decision' : data.title}</h1>
         {!legacy && data.title !== data.proposed_decision && <p className="mt-1 break-words text-sm text-slate-300">{data.proposed_decision}</p>}
-        <p className="mt-2 break-all font-mono text-xs text-slate-400">{id}</p>
+        {verdict && !running && <div className="mt-2 space-y-1 break-words text-sm">
+          <p>Recommended by the app · {review?.selected_option || review?.label || verdict.verdict}</p>
+          <p className="text-indigo-200">Reviewer decision · {trial?.human_review ?
+            trial.human_review.action + ' · ' + (trial.human_review.override_reason || trial.human_review.meaning) :
+            legacy ? 'Unknown for this historical record' : 'None recorded'}</p>
+        </div>}
+        <details className="mt-2 break-all text-xs text-slate-400"><summary>Case identifier</summary>{id}</details>
       </div>
       <label className="min-w-0 max-w-full text-sm text-slate-300">Run history
         <select className="mt-1 block w-full max-w-xs rounded-lg border border-slate-700 bg-slate-950 p-2"
@@ -289,8 +299,8 @@ function Workspace({id}: {id: string}) {
     </div>
     <div tabIndex={-1} ref={content} className="space-y-4 scroll-mt-24">
       {editable && <div hidden={!showDraft}>
-        <ReviewDraft key={id + String(current.data.confirmed) + JSON.stringify(scope)} item={current} scope={scope}
-          onConfirmed={() => { setNotice(''); setTarget(''); setTab('court'); void refresh(); }}/>
+        <ReviewDraft active={showDraft} key={id + JSON.stringify(scope) + adopted} item={current} scope={scope}
+          onConfirmed={() => { setNotice(''); setTarget(''); setTab(''); void refresh(); }}/>
       </div>}
       {tab === 'draft' && !editable && (trial ? <section className="space-y-4 rounded-xl border border-slate-700 bg-slate-900 p-5">
         <h2 className="text-lg font-semibold">Saved inputs · Version {trial.version}</h2>
@@ -311,7 +321,7 @@ function Workspace({id}: {id: string}) {
       {tab === 'court' && !showDraft && editable && data.review_mode !== 'challenge' && history.latest_completed_run_id &&
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={full}
           onChange={e => setFull(e.target.checked)}/>Recheck every target on the next trial</label>}
-      {tab === 'court' && !showDraft && <LiveCourtRoom state={running ? 'ANALYZING' : current.state} caseId={id}
+      {tab === 'court' && !showDraft && <LiveCourtRoom state={running ? 'ANALYZING' : current.state} saved={!!trial} caseId={id}
         route={data.review_mode} events={events} review={review} connection={runningId ? connection : ''} archived={archived}
         onStartCourt={() => void start()} isRunning={running}/>}
       {tab === 'graph' && (graph ? <>
@@ -327,17 +337,22 @@ function Workspace({id}: {id: string}) {
       {tab === 'evidence' && !legacy && <EvidenceExplorer caseId={id} version={current.version} evidence={data.evidence || []}
         readOnly={!editable} focus={source} onBack={() => inspect(target)}
         onEvidenceUploaded={() => {setTarget(''); setSource(undefined); void refresh(); }}/>}
-      {tab === 'debate' && <AdversarialDebateView argumentsList={snapshot?.arguments ?? []}
+      {tab === 'debate' && <AdversarialDebateView proposal={legacy ? undefined : data.proposed_decision} argumentsList={snapshot?.arguments ?? []}
         crossExaminations={snapshot?.cross_examinations ?? []} review={review} onInspect={inspect}/>}
       {tab === 'whatif' && (trial?.status === 'COMPLETED' && !running ?
         <WhatIfSandbox key={trial.run_id} trial={trial} archived={archived}
-          onAdopt={() => {setTarget(''); setSource(undefined); setTab('draft'); void refresh(); }}/> :
+          onAdopt={async () => {
+            setTarget(''); setSource(undefined);
+            await refresh();
+            setAdopted(n => n + 1);
+            setTab('draft');
+          }}/> :
         <p>Complete a review or select a saved trial to explore scenarios.</p>)}
       {tab === 'verdict' && (snapshot?.review && !verdict ? <>
         <h2 className="text-xl text-amber-300">Incomplete review · no sign-off</h2>
         <ReviewTrace review={snapshot.review} onInspect={inspect}/>
       </> : <VerdictDashboard key={trial?.run_id ?? choice} caseId={id} verdict={verdict || null}
-        trial={trial} canReview={!archived && !running && current.state === 'VERDICT_READY' && trial?.run_id === currentRun?.run_id}
+        trial={trial} canReview={!archived && !running && trial?.status === 'COMPLETED' && current.state === 'VERDICT_READY' && trial?.run_id === currentRun?.run_id}
         onEvidence={(key,id,line,snapshot) => {setTarget(key); setSource({id,line,snapshot}); navigate('evidence');}}
         onScenario={trial?.status === 'COMPLETED' && !running ? () => navigate('whatif') : undefined}
         challengeScope={scope} onChallenge={editable && confirmed && trial?.status === 'COMPLETED' ? start : undefined}

@@ -100,11 +100,65 @@ def check_fields(fields):
                 check_text(item)
 
 
+RATE = r"(\d+(?:\.\d+)?)\s*(?:requests per second|rps)\b"
+
+
+def suggest_prose(sentences, values, inferred):
+    """Promote only bounded phrases to editable fields. Leave ambiguous notes as gaps."""
+    def suggest(key, value):
+        if key not in values:
+            values[key] = value
+            inferred.add(key)
+        elif values[key].casefold() != value.casefold():
+            gap("Check against supplied " + key.replace("_", " ") + " — " + value)
+
+    def gap(value):
+        values.setdefault("known_gaps", []).append(value)
+        inferred.add("known_gaps")
+
+    loads, goals = set(), set()
+    for sentence in sentences:
+        phrase = sentence.rstrip(".")
+        rates = re.findall(RATE, phrase, re.I)
+        if re.fullmatch(r"Our \d+(?:\.\d+)? ms [\w -]+ test used (?:only )?" + RATE, phrase, re.I):
+            gap("Test only. Supply a source and repeat at the intended load — " + sentence)
+            continue
+        loads.update(rates)
+        system = re.fullmatch(r".+ takes \d+(?:\.\d+)? ms at p\d{2} on ([\w.-]+) at " + RATE, phrase, re.I)
+        change = re.fullmatch(r"(?:we |i )?(?:propose|plan to|want to) (.+?) to get "
+                              r"(p\d{2}) (below|under|at most) (\d+(?:\.\d+)?) ms", phrase, re.I)
+        option = re.fullmatch(r"(?:a |an )?([\w -]+) might be enough", phrase, re.I)
+        if re.search(r"\b(?:cannot|never|not|no|won't|can't)\b", phrase, re.I):
+            gap(("Define the mandatory freshness limit — " if "stale" in phrase.lower()
+                 else "Clarify this condition — ") + sentence)
+        elif system:
+            suggest("current_system", system[1])
+            suggest("problem", sentence)
+        elif change:
+            suggest("proposed_decision", change[1])
+            op = "<=" if change[3].lower() == "at most" else "<"
+            goals.add(f"{change[2]} latency {op} {change[4]} ms")
+        elif option:
+            values.setdefault("alternatives", []).append(option[1])
+            inferred.add("alternatives")
+        else:
+            gap("Review wording — " + sentence)
+    if len(loads) == 1:
+        suggest("workload", next(iter(loads)) + " RPS")
+    elif loads:
+        gap("Confirm the intended load in RPS — " + ", ".join(sorted(loads)))
+    if len(goals) == 1:
+        suggest("target_metric", next(iter(goals)))
+    elif goals:
+        gap("Choose the target — " + " or ".join(sorted(goals)))
+
+
 def extract_labels(text):
     """Only copy actual phrases. Unlabelled prose becomes a suggestion to review."""
     values, lines, evidence = {}, [], []
     # Keep the sentence verbatim when inferring a category from prose.
     inferred = set()
+    prose = []
     section = None
     for n, original in enumerate(text.splitlines(), 1):
         line = original.strip()
@@ -118,8 +172,12 @@ def extract_labels(text):
             line = rest.strip()
             if key in ("budget", "hard budget") and line:
                 line = original.strip()
-        elif section is None or section == "claims":
+        elif section in (None, "claims", "target_metric", "workload", "problem", "proposed_decision"):
             for sentence in re.split(r"(?<=[.!?])\s+", line):
+                if (re.search(RATE, sentence, re.I) or
+                        re.search(r"\b(?:to get p\d+|might be enough|cannot|never|not|no|won't|can't)\b", sentence, re.I)):
+                    prose.append(sentence)
+                    continue
                 key = "claims"
                 if re.search(r"\b(must|cannot exceed|shall|required to)\b", sentence, re.I):
                     key = "hard_requirements"
@@ -151,6 +209,7 @@ def extract_labels(text):
                         lines.append(n)
         else:
             values[section] = (values.get(section, "") + " " + line).strip()
+    suggest_prose(prose, values, inferred)
     return values, lines, evidence, inferred
 
 
@@ -206,17 +265,20 @@ def build_case(req: Submission):
         if isinstance(value, list):
             values.setdefault(key, []).extend(value)
         elif value:
+            if key in inferred and values.get(key) != value and key in ("workload", "target_metric"):
+                values["known_gaps"].append("Confirm " + key.replace("_", " ") + " against " + values[key])
             values[key] = value
             inferred.discard(key)
     if raw.strip():
         suggestion = next(iter(values["claims"]), None) or values.get("proposed_decision")
         if not suggestion and (values["hard_requirements"] or values["requirements"]):
             suggestion = (values["hard_requirements"] or values["requirements"])[0]
+        suggestion = suggestion or raw.strip().splitlines()[0]
         for key in ("problem", "proposed_decision"):
             if not values.get(key) and suggestion:
                 values[key] = suggestion
                 inferred.add(key)
-        if not values["claims"] and values.get("proposed_decision"):
+        if not values["claims"] and values.get("proposed_decision") and not values["known_gaps"] and not values.get("target_metric"):
             values["claims"] = [values["proposed_decision"]]
             inferred.add("claims")
     draft = Draft(**values)
