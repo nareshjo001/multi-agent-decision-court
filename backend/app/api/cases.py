@@ -148,13 +148,14 @@ async def get_version(case_id: str, version: int, db: AsyncSession = Depends(get
 @router.post("/{case_id}/observations")
 async def preview_observations(case_id: str, version: int, draft: Draft, included: list[str],
                                db: AsyncSession = Depends(get_db)):
-    from app.evidence.observations import candidates
+    from app.evidence.observations import candidates, preview_rows
     case = read(await require_case(db, case_id))
     if case.version != version:
         raise HTTPException(409, "Draft changed. Refresh the review.")
     try:
         check_fields(draft)
-        return candidates(draft, [e for e in case.evidence if e.evidence_id in included], version)
+        evidence = [e for e in case.evidence if e.evidence_id in included]
+        return preview_rows(draft, evidence, candidates(draft, evidence, version))
     except Rejected as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -307,4 +308,4 @@ async def upload_document(
                evidence_id=replace_id, filename=file.filename, chunks_count=len(items),
                source_id=items[0].metadata["source_id"], snapshot=digest)
     return {"message": "Source added to draft. Confirm before trial.", "version": case.version,
-            "chunks_extracted": len(items), "evidence_items_added": len(items)}
+            "chunks_extracted": len(items), "evidence_items_added": len(items), "added_ids": [e.evidence_id for e in items]}

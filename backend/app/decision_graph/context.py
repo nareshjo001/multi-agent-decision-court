@@ -2,7 +2,7 @@
 import json
 
 from app.config import settings
-from app.decision_graph.checks import LIMIT, observation, quantity, structure_only, contextual, normalize_limit
+from app.decision_graph.checks import LIMIT, observation, quantity, structure_only, contextual, normalize_limit, latency_percentile_source
 from app.decision_graph.scope import sampling_context
 from app.decision_graph.workload import bindings
 from app.evidence.doc_ingestion import DocumentChunk
@@ -147,6 +147,8 @@ class ContextSelector:
             for start, stop in ranges:
                 content = "\n".join(lines[start:stop])
                 meta = m.copy()
+                if metric == "staleness":
+                    meta["latency_percentile_only"] = latency_percentile_source(item)
                 if m.get("line_start") and m.get("line_end"):
                     meta["line_start"] = m["line_start"] + start
                     meta["line_end"] = min(m["line_end"], m["line_start"] + stop - 1)

@@ -84,6 +84,18 @@ The ordinary review, graph, saved history, exports and What-If make zero model r
 4. Confirm the shared rollback definition (one failed release to restored checkouts per build). Check each of the twelve highlighted spans against its named option. Link the two release judgments to the last line and explain them in your own words. Confirm inputs and run locally.
 5. Expect rejection on cost and effort, with a separate limited modular pilot. In What-If increase the budget to 5000, then separately reduce rollback time to 8 minutes. The first keeps the effort failure. The second removes the pilot. Neither signs off a rollout.
 
+### Reading the evidence review
+
+After adding a measurement, choose **Review this excerpt** to focus its inclusion control. A separate source starts with blank test conditions. **Copy common conditions into blank fields** can reuse environment, method and observation window from the displayed source. Enter the actual load, units, date, percentile and revision for each test.
+
+Included explicit rows are listed before confirmation. They enter checks with their source. Confirm highlighted prose individually. Context quotes alone cannot verify a number. A repeated observation warning asks whether two readings describe the same experiment. Check both source lines before drawing a conclusion. A changed version requires fresh approval.
+
+For example, with a zero-staleness requirement and the named options NoSQL and Tuned SQL, a dated report can state “NoSQL showed 45 ms of staleness. Tuned SQL showed 0 ms of staleness.” Keep ordinary staleness separate from percentile latency. A percentile-only freshness result cannot prove zero stale reads. Check the lines and test conditions, including any excluded evidence.
+
+What-If separates the proposal verdict from the selected alternative and any limited pilot. A pilot may disappear even if the original proposal stays rejected. Review the measured difference before adopting a new draft.
+
+To run the offline Edge tests alongside the standard demo test ports, set COURT_TEST_ALT_PORTS to 1 in the test shell for loopback ports 15179 and 18009.
+
 Suggestions use a limited English vocabulary. Ambiguous options require a selection. If a label is wrong, omit the reading and supply clearer source material. Reviewers supply shared scope and test conditions. The checker cannot verify that those statements are true. A missing hard check blocks qualification. Review the original line in the graph. The option table and Markdown report separate measurements, reviewer judgments and follow-up experiments.
 
 ## What the checks mean

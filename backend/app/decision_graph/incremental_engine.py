@@ -60,7 +60,7 @@ def find_downstream_affected_nodes(graph: DecisionGraph, changed_node_ids: List[
 
 
 # Bump these when the deterministic rules or prompt templates change.
-POLICY_VERSION = "confirmed-observations-8"
+POLICY_VERSION = "confirmed-observations-9"
 PROMPT_VERSION = "technical-review-2"
 
 

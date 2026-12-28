@@ -13,8 +13,29 @@ function Comparison({scenario}: {scenario: Scenario}) {
   const [selected, select] = useState(review?.impact?.recomputed[0] || change.target_id);
   const [source, setSource] = useState<{id: string; line?: number; snapshot?: string}>();
   const excerpt = input.evidence.find(e => e.evidence_id === source?.id && (!source.snapshot || e.metadata.snapshot === source.snapshot));
-  const stable = baseline === verdict.verdict &&
-    (scenario.baseline_option === undefined || (scenario.baseline_option || '') === (review?.selected_option || ''));
+  const oldPilot = scenario.baseline_investigation?.option ?? null;
+  const pilot = review?.investigation?.option ?? null;
+  const oldAlternative = scenario.baseline_option;
+  const alternative = review?.selected_option;
+  const hasPilotHistory = scenario.baseline_investigation !== undefined;
+  const hasAlternativeHistory = oldAlternative !== undefined;
+  const actions: string[] = [];
+  if (hasPilotHistory && oldPilot !== pilot) {
+    if (oldPilot) actions.push('Pilot withdrawn · ' + oldPilot);
+    if (pilot) actions.push('Pilot available · ' + pilot);
+  }
+  if (hasAlternativeHistory && oldAlternative !== alternative) {
+    if (oldAlternative) actions.push('Alternative removed · ' + oldAlternative);
+    if (alternative) actions.push('Alternative selected · ' + alternative);
+  }
+  const verdictChanged = baseline !== verdict.verdict;
+  const changed = verdictChanged || actions.length > 0;
+  const changedChecks = review?.impact?.findings.filter(f => f.before !== f.after) ?? [];
+  const heading = changed ? 'Recommendation changed' :
+    hasPilotHistory && hasAlternativeHistory ?
+      'Recommendation unchanged' + (changedChecks.length ? ' — individual checks changed' : '') :
+      'Current scenario result';
+  const proposal = input.proposed_decision;
   const limit = review?.checks.find(c => c.target_id === change.target_id && c.kind === 'requirement');
   const sameClaim = review?.checks.find(c => c.kind === 'claim' && c.label === scenario.original_label);
   useEffect(() => {
@@ -22,18 +43,22 @@ function Comparison({scenario}: {scenario: Scenario}) {
     document.getElementById('scenario-heading')?.scrollIntoView({block: 'start'});
   }, [scenario_id]);
   return <section className="space-y-4 break-words rounded-2xl border border-indigo-500/50 bg-slate-900 p-5">
-    <h3 id="scenario-heading" tabIndex={-1} className="scroll-mt-24 text-lg font-bold">{stable ? 'Recommendation unchanged' : 'Recommendation changed'}</h3>
-    {review?.impact?.findings.map(f => <p key={f.target_id}>{f.label} · {f.before} → {f.after}</p>)}
-    {scenario.baseline_investigation?.option && scenario.baseline_investigation.option !== review?.investigation?.option &&
-      <p className="text-amber-200">Pilot withdrawn · {scenario.baseline_investigation.option}</p>}
+    <h3 id="scenario-heading" tabIndex={-1} className="scroll-mt-24 text-lg font-bold">{heading}{actions.length > 0 && ' — ' + actions.join(' · ')}</h3>
+    {scenario.failed_limit && <p className="font-medium text-amber-200">{scenario.failed_limit}</p>}
+    <p>Proposal · {proposal} · {verdictChanged && baseline.toLowerCase().replace(/_/g,' ') + ' → '}
+      {review?.label || verdict.verdict}</p>
+    {limit?.context?.filter(n => n.option === 'Proposal' && n.purpose === 'excluded' && n.reason)
+      .map((n,i) => <p key={i}>Excluded for {proposal} · {n.reason}</p>)}
+    {!alternative && !pilot && review?.outcome === 'NOT_JUSTIFIED' && <p>No option qualifies.</p>}
+    {alternative && <p>Selected alternative · {alternative}</p>}
+    {changedChecks.map(f => <p key={f.target_id}>Proposal check · {f.label} · {f.before || 'New'} → {f.after || 'Removed'}</p>)}
     {review?.investigation && <p>{review.investigation.summary}</p>}
     <p className="text-xs text-slate-400">Hypothetical · {scenario_id} · based on v{change.version} · {change.run_id}</p>
     <p className="text-indigo-200">{change.kind} · {scenario.original_label} → {limit?.label || change.proposed}
       {change.kind === 'workload' && ' ' + change.units}</p>
     <p className="text-sm">Simulated change · {change.original} → {change.proposed} {change.units}.
       {change.kind === 'workload' && ' A different workload needs a new measurement. No performance is predicted.'}</p>
-    {scenario.baseline_option !== undefined && <p>Selected option · {scenario.baseline_option || 'None'} → {review?.selected_option || 'None'}</p>}
-    {limit && <p className="text-sm">The revised limit is {limit.status.toLowerCase()}.
+    {limit && <p className="text-sm">The proposal’s revised check is {limit.status.toLowerCase()}.
       {sameClaim && <> The separate claim “{sameClaim.label}” still uses the original threshold.
         Its status is {sameClaim.status.toLowerCase()}.</>}</p>}
     <div className="grid gap-3 text-sm sm:grid-cols-2">

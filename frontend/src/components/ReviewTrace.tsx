@@ -120,7 +120,7 @@ export function ReviewTrace({ review, onInspect, onEvidence }: {
         <h4 className="break-words font-medium">{row.label}</h4>
         {onInspect && <button className="text-sm text-indigo-300 underline" onClick={() => onInspect(row.target_id)}>Inspect in graph</button>}
         {row.context?.map((note, i) => <blockquote key={i} className="break-words border-l-2 border-amber-400 pl-3 text-sm">
-          {note.quote}<footer className="mt-1 text-xs text-slate-400">{note.evidence_id} · line {note.line}
+          <strong>{note.purpose === 'excluded' ? 'Excluded' : 'Context only'} · </strong>{note.quote}<footer className="mt-1 text-xs text-slate-400">{note.evidence_id} · line {note.line}
             {onEvidence && <button className="ml-2 underline" onClick={() => onEvidence(row.target_id, note.evidence_id, note.line, note.snapshot)}>Open context</button>}</footer>
         </blockquote>)}
         {row.gaps.map((gap, i) => <p key={i} className="text-sm text-amber-200">{gap}</p>)}

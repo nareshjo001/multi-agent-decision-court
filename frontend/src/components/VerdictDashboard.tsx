@@ -113,11 +113,10 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
   const hold = verdict.verdict === 'INSUFFICIENT_EVIDENCE';
   const decisive = hold && scope.length ? undefined : measured.find(m => m.row.kind === 'claim') ?? measured[0];
   const readable = (text: string) => text.replace(/\bE-DOC-[a-f0-9]{32}\b/g, 'The excerpt');
+  const explanation = r?.explanation_label || (verdict.verdict === 'JUSTIFIED' ? 'Supporting evidence' : 'Review context');
   const objection = r?.objection?.replace(decisive?.ref.reason || '', '').trim() || r?.objection;
-  // Pair only a response from the same issue. A nearby claim may have different evidence.
-  const issue = scope.find(s => s.n.reason === r?.objection)?.row.target_id ??
-    (decisive && r?.objection?.includes(decisive.ref.reason) ? decisive.row.target_id : undefined);
-  const disputed = r?.disputes?.find(d => d.objection === r.objection || d.target_id === issue);
+  const issue = r?.explanation_target ?? scope.find(s => s.n.reason === r?.objection)?.row.target_id;
+  const disputed = !r?.selected_option && issue ? r?.disputes?.find(d => d.target_id === issue) : undefined;
   const advice = Object.entries(r?.tasks || {}).filter(([role]) =>
     ['assumption_auditor','logic_analyst','theory_analyst','judge','sensitivity'].includes(role));
   const unavailable = advice.some(([,task]) => ['blocked','failed'].includes(task.status));
@@ -197,7 +196,7 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
                 {onInspect && <button className="ml-3 underline" onClick={() => onInspect(decisive.row.target_id)}>Trace in graph</button>}
               </div>}
               {objection && objection !== verdict.summary_verdict_rationale &&
-                <p><strong>Objection</strong> · {subject} · {readable(objection)}</p>}
+                <p><strong>{explanation}</strong> · {followUp} · {readable(objection)}</p>}
               {disputed?.response && disputed.response !== verdict.summary_verdict_rationale &&
                 !(decisive && disputed.response.startsWith(decisive.ref.reason)) &&
                 <p><strong>Response</strong> · {subject} · {readable(disputed.response)}</p>}
@@ -277,7 +276,8 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
         <summary className="cursor-pointer">Contested evidence · {r.disputes.length}</summary>
         {r.disputes.map(d => <div key={d.target_id} className="space-y-1 break-words">
           <button className="underline" onClick={() => onInspect?.(d.target_id)}>{d.label}</button>
-          <p>Objection · {d.objection}</p><p>Response · {d.response}</p>
+          <p>{d.uncertainty || r.checks.some(c => c.target_id === d.target_id &&
+            c.citations.some(ref => ref.option === 'Proposal' && ref.meets === false)) ? 'Objection' : 'Comparison'} · {d.objection}</p><p>Response · {d.response}</p>
           <p>{d.concession} {d.uncertainty} {d.stop}</p>
         </div>)}
       </details>}

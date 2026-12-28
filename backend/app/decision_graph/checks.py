@@ -242,6 +242,45 @@ def scope_notes(evidence, metric, options, check, scoped):
     return notes
 
 
+def latency_percentile_source(item):
+    """Resolve a mixed report's percentile before retrieval narrows it to one line."""
+    p = (item.metadata.get("percentile") or "").lower()
+    lines = item.content.splitlines()
+    return bool(re.fullmatch(r"p\d{2,3}", p)
+                and any(re.search(rf"\b{p}\s+latency\b.*\d+\s*(?:ms|s)\b", line, re.I)
+                        and not WARNING.search(line) and "staleness" not in line.lower() for line in lines)
+                and not any(re.search(r"\bstaleness\b", line, re.I)
+                            and re.search(r"\bp\d+|percentile|average|mean|median", line, re.I)
+                            for line in lines))
+
+
+def mixed_freshness(item, metric, quote):
+    return (metric == "staleness" and not re.search(r"\bp\d+|percentile|average|mean|median", quote, re.I)
+            and (item.metadata["latency_percentile_only"] if "latency_percentile_only" in item.metadata
+                 else latency_percentile_source(item)))
+
+
+def explicit_line(quote, options, binding):
+    if binding:
+        return binding.option, binding.reading
+    name, separator, value = quote.partition("|")
+    if separator:
+        return options.get(name.strip().casefold()), value.strip()
+    return "Proposal", name.strip()
+
+
+def measurement_mismatch(item, metric, quote, workload, unit):
+    meta = item.metadata
+    percentile = metric.split()[0] if metric.startswith("p") else ""
+    if not same_rate(meta.get("workload"), workload):
+        return f"Measured at {meta.get('workload') or 'unknown load'}, required {workload or 'unknown load'}."
+    if ((meta.get("percentile") or "").lower() != percentile and not mixed_freshness(item, metric, quote)):
+        return "Percentile does not match the required test."
+    if (meta.get("units") or "").lower().replace("requests/sec", "rps") != unit.lower().replace("requests/sec", "rps"):
+        return "Units do not match the required test."
+    return ""
+
+
 def reviewed_lines(item, metric):
     meta = item.metadata
     for offset, quote in enumerate(item.content.splitlines()):
@@ -298,16 +337,14 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                 check.rejected_options.extend([pending["option"]] if pending["option"] else options.values())
                 check.gaps.append(f"Unconfirmed {metric} on {meta['path']} line {pending['line']}. Review it first.")
         for offset, quote, reading in reviewed_lines(item, metric):
-            name, separator, value = quote.partition("|")
-            option = options.get(name.strip().casefold()) if separator else "Proposal"
-            raw = (value if separator else name).strip()
             line = (meta.get("line_start") or 1) + offset
+            binding = None if reading else scoped.get((item.evidence_id, line))
             if reading:
                 option = reading["option"]
                 raw = metric + " = " + reading["amount"]
-            binding = None if reading else scoped.get((item.evidence_id, line))
+            else:
+                option, raw = explicit_line(quote, options, binding)
             if binding:
-                option, raw = binding.option, binding.reading
                 form = meta.get("workload")
                 mismatch = binding.conflict(form, case.workload)
                 explanation = (f"{option} workload on source line "
@@ -472,14 +509,9 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                     check.rejected_options.append(option)
                     check.gaps.append(f"{item.evidence_id} needs " + ", ".join(missing) + ".")
                     continue
-                percentile = metric.split()[0] if metric.startswith("p") else None
-                if (not case.workload or not workload or not same_rate(workload, case.workload)
-                        or (meta.get("percentile") or "").lower() != (percentile or "")
-                        or (meta.get("units") or "").lower().replace("requests/sec", "rps") != fact["unit"].lower().replace("requests/sec", "rps")):
+                reason = measurement_mismatch(item, metric, quote, case.workload, fact["unit"])
+                if reason:
                     if valid_source(item, line):
-                        reason = (f"Measured at {workload}, required {case.workload}."
-                                  if workload and case.workload and not same_rate(workload, case.workload)
-                                  else "Workload, units or percentile do not match the required test.")
                         check.context = [n for n in check.context
                                          if (n["evidence_id"], n["line"]) != (item.evidence_id, line)]
                         check.context.append(scope_reference(

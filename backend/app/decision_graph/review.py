@@ -135,7 +135,10 @@ class GraphReview:
                 check.gaps.append("Conflicting readings. Repeat the measurement under identical conditions.")
             status = target.status.value
             label = target.statement if claims else target.description
-            facts = [c.reason for c in negative + positive]
+            # Repeated wording can describe one test twice. Preserve every citation and its graph edge.
+            scope_keys = ("workload", "environment", "time_window", "methodology", "observed_at", "definition")
+            facts = [reason for reason, _ in dict.fromkeys(
+                (c.reason, tuple(c.location.get(k) for k in scope_keys)) for c in negative + positive)]
             facts.extend(n["reason"] for n in check.context if n.get("purpose") == "judgment")
             reason = " ".join(facts + check.gaps)
             row = dict(check.model_dump(mode="json"), label=label, status=status, hard=hard,

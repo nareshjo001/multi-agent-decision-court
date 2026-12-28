@@ -104,8 +104,11 @@ async function architecture(page) {
   }
 }
 
-const origin = 'http://127.0.0.1:15173';
-const api = 'http://127.0.0.1:18000/api';
+const alternate = process.env.COURT_TEST_ALT_PORTS === '1';
+const uiPort = alternate ? 15179 : 15173;
+const apiPort = alternate ? 18009 : 18000;
+const origin = 'http://127.0.0.1:' + uiPort;
+const api = 'http://127.0.0.1:' + apiPort + '/api';
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'court-smoke-'));
 const db = path.join(folder, 'synthetic.sqlite');
 const limit = 'p95 latency < 200 ms';
@@ -116,9 +119,9 @@ async function start() {
     'import sys, threading, uvicorn',
     'sys.path.insert(0, sys.argv[1])',
     'import app.config',
-    'app.config.DEMO_ORIGINS = ("http://127.0.0.1:15173",)',
+    'app.config.DEMO_ORIGINS = ("' + origin + '",)',
     'from app.main import app',
-    'server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=18000, access_log=False))',
+    'server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=' + apiPort + ', access_log=False))',
     'def stop():',
     '    sys.stdin.readline()',
     '    server.should_exit = True',
@@ -136,10 +139,10 @@ async function start() {
     worker.once('error', reject);
     worker.once('exit', () => {
       clearTimeout(timer);
-      reject(Error('Worker exited. Check dependencies and port 18000.'));
+      reject(Error('Worker exited. Check dependencies and test port ' + apiPort + '.'));
     });
     worker.stderr.on('data', chunk => {
-      if (String(chunk).includes('Uvicorn running on http://127.0.0.1:18000')) {
+      if (String(chunk).includes('Uvicorn running on ' + new URL(api).origin)) {
         clearTimeout(timer);
         resolve();
       } else if (String(chunk).includes('ERROR')) console.error(String(chunk));
@@ -327,6 +330,7 @@ async function exercise(page) {
   const excludedInputs = page.locator('details[open]').getByLabel('Include this excerpt');
   for (const _ of await excludedInputs.all()) await excludedInputs.first().check();
   await visible('7 of 7 excerpts');
+  await page.getByRole('button',{name:'Confirm inputs',disabled:false}).waitFor();
   await button('Confirm inputs').press('Enter');
   const selectiveReply = page.waitForResponse(r => r.url().includes('/court/start'));
   await button('Review decision').press('Enter');
@@ -451,6 +455,7 @@ async function exercise(page) {
   await page.getByLabel('Include this excerpt').check();
   await visible('Local verification only');
   assert.equal(await page.locator('#review-mode').count(), 0);
+  await page.getByRole('button',{name:'Confirm inputs',disabled:false}).waitFor();
   const saved19 = page.waitForResponse(r => r.url().endsWith('/confirm'));
   await button('Confirm inputs').press('Enter');
   assert.equal((await saved19).status(), 200);
@@ -569,9 +574,10 @@ async function exercise(page) {
     const vite = await import('vite');
     const react = (await import('@vitejs/plugin-react')).default;
     server = await vite.createServer({configFile: false, envFile: false, plugins: [react(), {name:'local-test', configResolved(config){ config.env.VITE_API_ORIGIN = new URL(api).origin; }}],
-      server: {host: '127.0.0.1', port: 15173, strictPort: true}});
+      server: {host: '127.0.0.1', port: uiPort, strictPort: true}});
     await server.listen();
     browser = await chromium.launch({channel: process.env.COURT_BROWSER || 'msedge', headless: true});
+    await require('./acceptance.cjs')(await browser.newPage(), origin, api);
     const fresh = await browser.newPage();
     await architecture(fresh);
     await fresh.close();

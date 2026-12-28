@@ -10,8 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.decision_graph.checks import (
     DURATIONS, LIMIT, WARNING, WEEKLY, dated_observation, normalize_limit, observation,
     quantity, scoped_metric, structure_only, valid_source,
+    TIME_METRICS, FEE_FACT, COST_UPDATE, explicit_line, mixed_freshness, measurement_mismatch,
 )
-from app.decision_graph.workload import RATE_RE, same_rate
+from app.decision_graph.workload import RATE_RE, INLINE, same_rate, option_bindings
 from app.evidence.doc_ingestion import Rejected, check_text
 
 
@@ -64,6 +65,17 @@ def owner(text, draft):
     return hits[0] if len(hits) == 1 else ""
 
 
+def freshness(token, sentence):
+    """Only a direct observation. A percentile or a duration nearby is not freshness proof."""
+    if re.search(r"\b(?:p\d+|percentile|mean|average|median|timeout|replica lag|latency|"
+                 r"estimate\w*|might|may|simulat\w*|potential|possible|unlikely|without)\b", sentence, re.I):
+        return
+    value = re.escape(token)
+    verb = r"\b(?:recorded|showed|observed|measured|reported|logged)\s+"
+    if re.search(verb + rf"(?:{value}\s+of staleness|staleness (?:of )?{value})\s*\.?$", sentence, re.I):
+        return "staleness", re.sub(r"\bseconds?$", "s", re.sub(r"milliseconds?$", "ms", token, flags=re.I), flags=re.I)
+
+
 def interpret(token, line, metrics):
     text = token.lower()
     if text.startswith("$"):
@@ -103,6 +115,81 @@ def interpret(token, line, metrics):
     return metric, number + " " + units
 
 
+def exposure(item, metric, quote, unit, draft):
+    meta = item.metadata
+    if meta.get("valid_until") and str(meta["valid_until"]) < date.today().isoformat():
+        return "Observation expired."
+    if "latency" in metric or metric == "throughput" or metric in TIME_METRICS:
+        if (meta.get("origin") != "measurement" or not dated_observation(meta.get("observed_at"))
+                or not all(meta.get(k) for k in ("environment", "time_window", "methodology"))):
+            return "Needs a dated measurement and test conditions."
+        return measurement_mismatch(item, metric, quote, draft.workload, unit)
+    return ""
+
+
+def preview_rows(draft, evidence, preview):
+    """Describe explicit input separately. Only assess() decides whether it proves a target."""
+    owners = {name.casefold(): name for name in preview["options"]}
+    metrics = set()
+    for label in preview["checks"]:
+        match = LIMIT.fullmatch(normalize_limit(label))
+        spec = quantity(match) if match else None
+        if spec:
+            metrics.add(spec[0])
+    bindings = {}
+    for metric in metrics:
+        bindings.update(option_bindings(owners, evidence, metric))
+    explicit, seen = [], {}
+    by_id = {e.evidence_id: e for e in evidence}
+    for item in evidence:
+        meta = item.metadata
+        if structure_only(meta) or meta.get("incomplete_scope"):
+            preview["skipped"].append(f"{meta.get('path')} · context only · incomplete or structural source")
+            continue
+        for n, quote in enumerate(item.content.splitlines(), meta.get("line_start") or 1):
+            binding = bindings.get((item.evidence_id, n))
+            option, raw = explicit_line(quote, owners, binding)
+            price = raw[7:] if raw.lower().startswith("quoted ") else raw
+            fee = FEE_FACT.fullmatch(price)
+            fact = observation(fee[1] if fee else price)
+            value = quantity(fact) if fact else None
+            if not value and COST_UPDATE.fullmatch(price):
+                metric = "monthly cost" if "monthly" in price.lower() else "cost"
+                fact = observation(metric + " = " + COST_UPDATE.fullmatch(price)[1])
+                value = quantity(fact) if fact else None
+            if not value or value[0] not in metrics or not valid_source(item, n):
+                continue
+            metric, unit, number = value
+            issue = exposure(item, metric, quote, fact["unit"], draft)
+            if not option:
+                issue = "Unknown option prefix."
+            if binding and binding.conflict(meta.get("workload"), draft.workload):
+                issue = "Workload heading or inline load conflicts with this test."
+            explicit.append(dict(source=source_name(meta), line=n, quote=quote, evidence_id=item.evidence_id,
+                                 option=option or "", metric=metric, normalized=f"{number:f} {unit}".strip(),
+                                 issue=issue, key=token_id(item.evidence_id, n)))
+    for row in [*preview["readings"], *explicit]:
+        item = by_id[row["evidence_id"]]
+        meta = item.metadata
+        if "issue" not in row:
+            fact = observation(row["metric"] + " = " + row["amount"])
+            row["issue"] = exposure(item, row["metric"], row["quote"], fact["unit"], draft)
+        if mixed_freshness(item, row["metric"], row["quote"]):
+            row["scope"] = "Percentile applies to latency only. Check plain staleness separately."
+        if not row["option"] or row["issue"]:
+            continue
+        identity = (row["option"], row["metric"], row["normalized"],
+                    *(meta.get(k) for k in ("workload", "environment", "methodology", "time_window", "observed_at")))
+        if identity in seen:
+            row["repeat"] = seen[identity]["repeat"] = True
+        seen[identity] = row
+    return dict(**preview, explicit=explicit)
+
+
+def source_name(meta):
+    return f"{meta.get('path')} · {meta.get('revision') or ''} {str(meta.get('source_id'))[-8:]}"
+
+
 def candidates(draft, evidence, version):
     """Recomputed from owner-visible selected snapshots on preview AND confirmation."""
     options = ["Current", "Proposal", *draft.alternatives]
@@ -119,12 +206,12 @@ def candidates(draft, evidence, version):
             checks[label] = "Needs reviewer judgment"
             if label not in draft.claims:
                 manual.append(label)
-    readings, lines, skipped = [], [], []
+    readings, lines, skipped, unresolved = [], [], [], []
     for item in evidence:
         meta = item.metadata
         if structure_only(meta) or meta.get("incomplete_scope"):
             continue
-        source = f"{meta.get('path')} · {meta.get('revision') or ''} {str(meta.get('source_id'))[-8:]}"
+        source = source_name(meta)
         base = token_id(version, item.evidence_id, meta.get("snapshot"), item.content, draft.problem,
                         draft.hard_requirements, draft.constraints, draft.claims, draft.requirements,
                         draft.current_system, draft.proposed_decision, draft.alternatives, draft.workload)
@@ -137,10 +224,17 @@ def candidates(draft, evidence, version):
             common = dict(evidence_id=item.evidence_id, line=line, quote=quote, source=source)
             if manual and len(lines) < 300:
                 lines.append(dict(key=key, **common))
-            if "|" in quote or observation(quote.strip()) or not re.search(r"\d", quote):
+            inline = INLINE.fullmatch(quote.strip())
+            if ("|" in quote or observation(quote.strip()) or (inline and observation(inline[1]))
+                    or not re.search(r"\d", quote)):
                 continue
             if WARNING.search(quote) or UNSAFE.search(quote):
-                if TOKEN.search(quote):
+                # A qualified measurement can contradict another line even if its range has no single token.
+                if ("staleness" in metrics and re.search(r"\bstaleness\b", quote, re.I)
+                        and re.search(r"\b(?:recorded|showed|observed|measured|reported|logged)\b", quote, re.I)):
+                    skipped.append(f"{source} · line {line} · clarify the qualified staleness reading")
+                    unresolved.append(dict(**common, metric="staleness", option=owner(quote, draft)))
+                elif TOKEN.search(quote):
                     skipped.append(f"{source} · line {line} · qualified or unverified wording")
                 continue
             tokens = list(TOKEN.finditer(quote))
@@ -154,6 +248,13 @@ def candidates(draft, evidence, version):
                     r"(?<!\d)\.\s+|(?<=\D)[;]\s+", quote[token.start():])[0]
                 context = quote if re.search(r"\b(?:steps?|deployments?|bills?|throughput|p\d{2,3})\b", quote, re.I) else sentence
                 result = (custom, raw.split()[0]) if custom else interpret(raw, context, metrics)
+                if ("staleness" in metrics and re.search(r"\bstaleness\b", sentence, re.I)
+                        and re.fullmatch(r"\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|seconds?)", raw, re.I)):
+                    result = freshness(raw, sentence)
+                    if not result or mismatched_load:
+                        skipped.append(f"{source} · line {line} · clarify staleness, unit and workload")
+                        unresolved.append(dict(**common, metric="staleness", option=owner(sentence, draft)))
+                        continue
                 # Unlabelled drill results can be linked manually only to a single compatible
                 # event type, never to an average or to the replay's observation window.
                 manual_span = False
@@ -189,7 +290,7 @@ def candidates(draft, evidence, version):
                                      raw=raw, normalized=normalized, option=name, metric=metric, amount=amount))
                 if len(readings) > 150:
                     raise Rejected("Choose fewer excerpts to review up to 150 readings at once.")
-    return dict(options=options, checks=checks, manual=list(dict.fromkeys(manual)), lines=lines,
+    return dict(unresolved=unresolved, options=options, checks=checks, manual=list(dict.fromkeys(manual)), lines=lines,
                 definitions=sorted(m for m in metrics if scoped_metric(m)), readings=readings,
                 skipped=list(dict.fromkeys(skipped))[:20])
 
@@ -226,7 +327,7 @@ def record(case, draft, edits, reviewer):
             raise Rejected("Confirm scope for " + reading["metric"] + " first.")
         meta.setdefault("observations", []).append(dict(
             reading, option=edit.option, reviewer=reviewer, version=case.version + 1))
-    for reading in available.values():
+    for reading in [*available.values(), *preview["unresolved"]]:
         meta = selected[reading["evidence_id"]].metadata
         if meta.get("origin") == "measurement":
             meta.setdefault("pending_readings", []).append(reading)

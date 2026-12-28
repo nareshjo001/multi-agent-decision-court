@@ -126,7 +126,7 @@ def advise(review, outcome):
         for row in checks:
             if not row["hard"] and status(row, pilot) not in ("passed", "supported by reviewer"):
                 note = judgment(row, pilot)
-                message += " Trade-off — " + (note["reason"] if note else row["label"] + " unresolved") + "."
+                message += " Trade-off — " + (note["reason"] if note else row["label"] + " unresolved").rstrip(".") + "."
         for row in numeric:
             refs = readings(row, pilot)
             if refs[0]["metric"] in DURATIONS:

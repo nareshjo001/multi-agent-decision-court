@@ -209,14 +209,17 @@ export type ScenarioChange = ScenarioTarget & {proposed: string; run_id: string;
 export type ScenarioList = {targets: (ScenarioTarget & {label: string})[];
   scenarios: {scenario_id: string; change: ScenarioChange}[]};
 export type Scenario = {scenario_id: string; change: ScenarioChange; input: DecisionCaseData;
+  failed_limit?:string|null;
   baseline_investigation?: {option:string|null; summary:string};
   baseline: string; baseline_option?: string | null; baseline_reason: string; original_label: string;
   result: {graph_data: GraphData; verdict: VerdictData; report: {markdown_content: string}}};
 
 export type ChallengeTarget = {kind: 'dependency' | 'reasoning'; id: string; statement: string};
 type SourceLine = {key:string; source:string; line:number; quote:string; evidence_id:string};
+type PreviewLine = SourceLine & {option:string; metric:string; normalized:string; issue?:string; scope?:string; repeat?:boolean};
 export type ObservationPreview = {
-  readings:(SourceLine & {option:string; metric:string; raw:string; start:number; end:number; normalized:string})[];
+  explicit:PreviewLine[];
+  readings:(PreviewLine & {raw:string; start:number; end:number})[];
   definitions:string[]; options:string[]; checks:Record<string,string>; manual:string[];
   lines:SourceLine[]; skipped:string[];
 };
@@ -238,6 +241,8 @@ export interface ReviewState {
   suggestions?: string[];
   proposed_verdict?: string | null;
   selected_option?: string;
+  explanation_label?: string;
+  explanation_target?: string|null;
   next_check?: string;
   reversal?: string;
   unknowns?: string[];

@@ -2,7 +2,7 @@
 from decimal import Decimal
 
 from app.decision_graph.checks import LIMIT, normalize_limit, quantity
-from app.decision_graph.review import comparable, comparison, readings, independent_alternative
+from app.decision_graph.review import comparable, comparison, readings, independent_alternative, equivalent_limit
 
 
 def margin_is_zero(row, reading):
@@ -23,6 +23,9 @@ def explain_local(review, outcome):
     measured = next((r for r in claims if observed(r, winner)), None)
     load = f" at {review.case.workload}" if review.case.workload else ""
     status = outcome["outcome"]
+    # Preserve the saved explanation field used by earlier records and clients.
+    outcome["explanation_label"] = "Open question"
+    outcome["explanation_target"] = None
     if status == "NOT_JUSTIFIED":
         breach = next(r for r in rows if r["hard"] and r["status"] == "UNSATISFIED")
         limit = breach["label"]
@@ -34,7 +37,8 @@ def explain_local(review, outcome):
             objection = f"{reading['reason']}{offered} That result cannot waive the hard limit."
         if "including transfer" in limit.lower():
             objection += " Billing establishes cost. It cannot establish contention."
-        outcome["objection"] = objection
+        outcome.update(objection=objection, explanation_label="Evidence in context",
+                       explanation_target=breach["target_id"])
         tests = {"duplicate charges": "Repeat the same request after a lost response",
                  "prior reader failures": "Open the revised output with the previous reader",
                  "operational steps": "Rehearse the complete revised runbook and count each step",
@@ -57,6 +61,7 @@ def explain_local(review, outcome):
         conflicts = [r for r in rows if r["conflict"]]
         if conflicts:
             goal = conflicts[0]["label"]
+            outcome.update(explanation_label="Conflicting evidence", explanation_target=conflicts[0]["target_id"])
             outcome["objection"] = "The readings disagree. Picking the favorable result would hide the conflict."
             outcome["next_check"] = (f"Repeat a matched test{load} with fixed inputs and environment. "
                                      f"Reconcile the conflicting runs against {goal}.")
@@ -91,7 +96,8 @@ def explain_local(review, outcome):
                 continue
             if goal and note["purpose"] != "excluded":
                 test += f" Check {goal}."
-            outcome.update(objection=reason, next_check=test)
+            outcome.update(objection=reason, next_check=test, explanation_label="Evidence limitation",
+                           explanation_target=row["target_id"])
             return
         return
 
@@ -123,7 +129,7 @@ def explain_local(review, outcome):
     for item in review.obligations:
         if item["citation"] and not item["blocking"]:
             reasons.append(f"Dependency evidence covers only “{item['statement']}”. Check other limits separately.")
-    outcome["objection"] = " ".join(reasons)
+    outcome.update(objection=" ".join(dict.fromkeys(reasons)), explanation_label="Supporting evidence")
     if not outcome["next_check"].startswith("Measure "):
         test = {"restart survival": "Restart with pending work and count recovered items",
                 "throughput": "Count completions inside a fixed measurement window",
@@ -155,7 +161,7 @@ def apply_tradeoffs(review, outcome):
         for alt in sorted(review.case.alternatives, key=lambda a: a.title.casefold()):
             # Keep one absent performance comparison open when cost and effort
             # are known. Invalid measurements and other gaps still block sign-off.
-            failures = []
+            failures = {}
             complete = True
             effort = False
             missing_performance = []
@@ -172,7 +178,10 @@ def apply_tradeoffs(review, outcome):
                     complete = False
                     continue
                 if all(not r["meets"] for r in refs) and (row["hard"] or row["kind"] == "claim"):
-                    failures.append(row["label"])
+                    # Collapse only the summary. Separate claim and limit checks remain inspectable.
+                    scope = tuple(sorted((c["evidence_id"], c["location"]["quote_line"], c["value"])
+                                         for c in refs))
+                    failures.setdefault((equivalent_limit(row["label"]), scope), row["label"])
                 if not all(r["meets"] for r in refs):
                     complete = False
                 if refs[0]["metric"] in ("cost", "monthly cost"):
@@ -180,7 +189,7 @@ def apply_tradeoffs(review, outcome):
                 if refs[0]["metric"] == "operational steps":
                     effort = True
             if failures:
-                outcome["reason"] += f" {alt.title} misses {', '.join(sorted(failures))}."
+                outcome["reason"] += f" {alt.title} misses {', '.join(sorted(failures.values()))}."
             elif missing_performance and complete and effort and cost and len(missing_performance) == 1:
                 # A single missing performance result cannot qualify a cheaper design.
                 # Compare only verified options and make the outstanding test explicit.

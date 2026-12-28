@@ -24,10 +24,12 @@ export function Excerpt({ item, focus }: {item: EvidenceItem; focus?: {line?: nu
 
 type Preview = {version: number; snapshot: string; excerpts: EvidenceItem[]};
 
-export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded, readOnly, focus, onBack}: {
+export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded, onReview, readOnly, focus, onBack}: {
+  onReview: (id:string) => void;
   readOnly?: boolean; focus?: {id: string; line?: number; snapshot?: string}; onBack: () => void;
   caseId: string; version: number; evidence: EvidenceItem[]; onEvidenceUploaded: () => void;
 }) {
+  const [added, setAdded] = useState<string[]>([]);
   const [replacement, setReplacement] = useState('');
   const [origin, setOrigin] = useState('file');
   const [file, setFile] = useState<File>();
@@ -52,7 +54,8 @@ export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded,
       const result = await apiClient.uploadDocument(caseId, input, metadata, preview, replacement || undefined, version);
       if (preview) {
         setPreview(undefined);
-        setReplacement(''); setFile(undefined); setText('');
+        setAdded(result.added_ids || []);
+        setReplacement(''); setFile(undefined); setText(''); setInfo({});
         setMessage('Added to the draft. Review the selection before starting.');
         onEvidenceUploaded();
       } else setPreview(result);
@@ -61,6 +64,9 @@ export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded,
       setPreview(undefined);
     } finally { setBusy(false); }
   }
+  const previous = [...evidence].reverse().find(e => e.metadata?.origin === 'measurement' &&
+    (e.metadata.environment || e.metadata.time_window || e.metadata.methodology));
+  const reuse = previous?.metadata;
   const selected = evidence.find(e => {
     if (e.evidence_id !== focus?.id || (focus.snapshot && focus.snapshot !== e.metadata?.snapshot)) return false;
     if (focus.line === undefined) return true;
@@ -103,6 +109,15 @@ export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded,
           <input type="file" className="block" onChange={e => setFile(e.target.files?.[0])}/>
         </label>}
         {field('revision', 'Reviewed revision · a snapshot is recorded automatically')}
+        {origin === 'measurement' && reuse && <div className="break-words rounded-lg bg-slate-950 p-3 text-sm">
+          <p>Previous conditions · {reuse.revision || previous?.source_reference} · {[reuse.environment, reuse.time_window, reuse.methodology].filter(Boolean).join(' · ')}</p>
+          <button type="button" className="text-indigo-200 underline" onClick={() => setInfo(current => ({
+            ...current, environment: current.environment || reuse.environment || '',
+            time_window: current.time_window || reuse.time_window || '',
+            methodology: current.methodology || reuse.methodology || ''
+          }))}>Copy common conditions into blank fields</button>
+          <p>Check the copied values. Enter workload, units, date and revision for this source.</p>
+        </div>}
         {origin === 'measurement' && <div className="grid gap-3 sm:grid-cols-2">
           {field('workload','Workload')}{field('environment','Environment')}{field('time_window','Time window')}{field('methodology','Test method')}
           {field('units','Units')}{field('percentile','Percentile')}{field('observed_at','Observation date and time')}
@@ -115,6 +130,9 @@ export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded,
         <button type="button" className="mr-4 text-sm" disabled={busy} onClick={() => setPreview(undefined)}>Cancel preview</button>
       </>}
       <button className={actionStyle} disabled={busy}>{busy ? 'Checking…' : preview ? 'Add to draft' : 'Preview source'}</button>
+      {!preview && added.map(id => evidence.find(e => e.evidence_id === id)).map(e => e &&
+        <button type="button" key={e.evidence_id} className="ml-3 break-words text-sm text-indigo-200 underline"
+          onClick={() => onReview(e.evidence_id)}>Review this excerpt · {e.source_reference}</button>)}
       {message && <p role="status" className="text-sm text-amber-300">{message}</p>}
     </form>}
     <h3 className="font-semibold">Saved excerpts · {evidence.length}</h3>

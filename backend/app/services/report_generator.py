@@ -268,7 +268,8 @@ def draft_adr(case, verdict):
         *(["Next investigation — " + review["investigation"]["summary"]] if review.get("investigation") else []),
         *["Open question — " + q for q in review.get("questions", [])],
         *evidence_summary(review),
-        "Strongest objection — " + case.proposed_decision + " · " + review["objection"],
+        *([review.get("explanation_label", "Objection") + " — " + subject + " · " + review["objection"]]
+          if review["objection"] and review["objection"] != review["reason"] else []),
         "Next test — " + subject + " · " + review["next_check"], "Reopen when — " + subject + " · " + review["reversal"],
         *["- " + gap for gap in review["unknowns"][:3]],
         "## Technical appendix", "## Context", case.problem,
@@ -302,7 +303,7 @@ def draft_adr(case, verdict):
             if ref := item["citation"]:
                 lines.append(f"  - {ref['evidence_id']} line {ref['line']} · {ref['quote']} · Snapshot {ref['snapshot']}")
     lines.extend(["## Alternatives", *["- " + a for a in (review["alternatives"] or ["None supplied"])],
-                  "## Strongest objection", review["objection"], "## Sources"])
+                  "## Sources"])
     used = {r["evidence_id"] for row in review["checks"] for r in row["citations"]}
     used.update(n["evidence_id"] for row in review["checks"] for n in row.get("context", [])
                 if n.get("purpose") == "judgment")

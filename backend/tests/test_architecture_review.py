@@ -334,3 +334,194 @@ def test_explicit_span_only():
     draft.workload = "900 RPS"
     with pytest.raises(Rejected):
         record(case, draft, edits, "owner")
+
+
+INVENTORY = ("Current SQL recorded p95 latency of 267 ms. NoSQL recorded 93 ms. Tuned SQL recorded 127 ms.\n"
+             "NoSQL showed 45 ms of staleness. Tuned SQL showed 0 ms of staleness.\n"
+             "NoSQL needed 5 operational steps and Tuned SQL needed 3 steps.")
+
+
+def inventory(text=INVENTORY, percentile="p95"):
+    case = as_case(dict(id="inventory", version=1, workload="450 RPS", proposal="Move to NoSQL",
+                        problem="Stock reads are slow and stale stock could oversell", alternative="Tuned SQL",
+                        assumptions=[], claims=["p95 latency < 140 ms"],
+                        hard=["p95 latency < 140 ms", "Staleness <= 0 ms", "Operational steps <= 6"],
+                        sources={"run": text.splitlines()},
+                        measurement=dict(origin="measurement", workload="450 RPS", units="ms",
+                                         environment="Synthetic staging", time_window="30 minutes",
+                                         percentile=percentile, methodology="Matched inventory reads after writes",
+                                         observed_at="2026-12-18")))
+    case.current_system = "Current SQL"
+    case.review_mode = "verified"
+    return case
+
+
+def confirm_readings(case, omit=None):
+    draft = as_draft(case)
+    preview = candidates(draft, case.evidence, case.version)
+    edits = Interpretation(readings=[dict(key=r["key"], option=r["option"]) for r in preview["readings"]
+                                     if r["raw"] != omit])
+    record(case, draft, edits, "owner")
+    return preview
+
+
+async def test_inventory_first_review():
+    case = inventory()
+    p = confirm_readings(case)
+    assert len(p["readings"]) == 7
+    r = (await run(case)).verdict.review
+    assert r["outcome"] == "NOT_JUSTIFIED"
+    assert r["investigation"]["option"] == "Tuned SQL"
+    refs = [c for row in r["checks"] for c in row["citations"] if c["metric"] == "staleness"]
+    assert {(c["option"], c["value"], c["location"]["quote_line"]) for c in refs} == {
+        ("Proposal", "45", 2), ("Tuned SQL", "0", 2)}
+
+@pytest.mark.parametrize("text", [
+    "NoSQL showed 45 ms of staleness. Tuned SQL showed 0 ms of staleness.",
+    "Tuned SQL recorded staleness of 0 ms. NoSQL recorded staleness of 45 ms.",
+    "Staleness = 45 ms\nTuned SQL | Staleness = 0 ms",
+])
+def test_freshness_facts(text):
+    case = inventory(text, "")
+    confirm_readings(case)
+    check = assess(case, "trial", case.requirements[1], case.evidence)
+    assert {(r.option, r.value, r.meets) for r in check.citations} == {
+        ("Proposal", "45", False), ("Tuned SQL", "0", True)}
+
+
+@pytest.mark.parametrize("text", [
+    "NoSQL showed 0 ms of staleness.", "Staleness = 0 ms", "NoSQL showed p95 staleness of 0 ms.",
+    "NoSQL would show 0 ms of staleness.", "NoSQL reported latency of 0 ms.",
+    "NoSQL showed 0 ms of replica lag.", "NoSQL had a timeout of 0 ms.",
+])
+def test_no_percentile_freshness(text):
+    case = inventory(text)
+    confirm_readings(case)
+    assert not assess(case, "trial", case.requirements[1], case.evidence).citations
+
+
+def test_pending_adverse_freshness():
+    case = inventory(INVENTORY + "\nStaleness = 0 ms")
+    confirm_readings(case, "45 ms")
+    check = assess(case, "trial", case.requirements[1], case.evidence)
+    assert "Proposal" in check.rejected_options
+    assert not any(r.option == "Proposal" and r.meets for r in check.citations)
+
+def test_visible_rows_and_repeat():
+    from app.evidence.observations import preview_rows
+    case = inventory(INVENTORY + "\nStaleness = 45 ms\nTuned SQL | Staleness = 0 ms")
+    p = preview_rows(as_draft(case), case.evidence, confirm_readings(case))
+    assert len(p["readings"]) == 7 and len(p["explicit"]) == 2
+    assert all(r["repeat"] and not r["issue"] for r in p["explicit"])
+    assert [r["option"] for r in p["explicit"]] == ["Proposal", "Tuned SQL"]
+    assert sum(bool(r.get("repeat")) for r in p["readings"]) == 2
+    case = inventory("Tuned SQL load: 45 RPS\np95 latency = 119 ms")
+    p = preview_rows(as_draft(case), case.evidence, confirm_readings(case))
+    assert p["explicit"][0]["option"] == "Tuned SQL" and p["explicit"][0]["issue"]
+
+async def test_one_comparison_reason_and_scope():
+    case = inventory("Current SQL recorded p95 latency of 267 ms. NoSQL recorded 93 ms. Tuned SQL recorded 177 ms.\n"
+                     "NoSQL needed 5 operational steps and Tuned SQL needed 3 steps.\n"
+                     "Monthly bills were $1400 for Current SQL, $2750 for NoSQL and $1980 for Tuned SQL.")
+    case.requirements[1].description = "Monthly cost <= $3000"
+    confirm_readings(case)
+    result = await run(case)
+    review = result.verdict.review
+    assert review["outcome"] == "JUSTIFIED"
+    assert review["reason"].count("p95 latency < 140 ms") == 1
+    assert review["explanation_label"] == "Supporting evidence"
+    assert "Supporting evidence" in result.report.markdown_content
+    assert "Strongest objection" not in result.report.markdown_content
+    case.requirements[0].description = "p95 latency < 150 ms"
+    confirm_readings(case)
+    reason = (await run(case)).verdict.review["reason"]
+    assert "140 ms" in reason and "150 ms" in reason
+
+@pytest.mark.parametrize("line", [
+    "Archive showed 0 ms of staleness.",
+    "Archive recorded staleness of 0 ms.",
+])
+def test_unseen_names_and_order(line):
+    case = inventory(line + " DocumentStore showed 35 ms of staleness.", "")
+    case.proposed_decision = "Adopt DocumentStore"
+    case.alternatives[0].title = "Archive"
+    p = confirm_readings(case)
+    assert [(r["raw"], r["option"]) for r in p["readings"]] == [
+        ("0 ms", "Archive"), ("35 ms", "Proposal")]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("workload", "45 RPS"), ("valid_until", "2001-01-01"), ("units", "s"),
+])
+def test_incompatible_inventory_conditions(field, value):
+    case = inventory()
+    case.evidence[0].metadata[field] = value
+    confirm_readings(case)
+    check = assess(case, "trial", case.requirements[1], case.evidence)
+    assert not check.citations and check.gaps
+
+
+@pytest.mark.parametrize("phrase", [
+    "NoSQL did not show 0 ms of staleness.", "NoSQL would have showed 0 ms of staleness.",
+    "NoSQL recorded staleness of 1 to 3 ms.", "NoSQL recorded staleness of 0 ms as a target.",
+    "NoSQL configured 0 ms of staleness.", "NoSQL recorded p99 staleness of 0 ms.",
+    "NoSQL showed 0 ms of staleness at 45 RPS.",
+])
+def test_qualified_freshness_remains_unknown(phrase):
+    case = inventory(phrase, "")
+    preview = confirm_readings(case)
+    assert not preview["readings"]
+    assert not assess(case, "trial", case.requirements[1], case.evidence).citations
+
+
+async def test_inventory_conflict_and_replay():
+    case = inventory(INVENTORY + "\nNoSQL showed 0 ms of staleness.")
+    confirm_readings(case)
+    first = (await run(case)).verdict.review
+    assert first["outcome"] == "NOT_JUSTIFIED"
+    assert any(row["conflict"] for row in first["checks"])
+    case.version += 1
+    case.requirements[0].description = "p95 latency < 120 ms"
+    confirm_readings(case)
+    selective = (await run(case, first)).verdict.review
+    full = (await run(case, first, True)).verdict.review
+    for key in ("outcome", "selected_option", "reason", "investigation"):
+        assert selective.get(key) == full.get(key)
+
+async def test_repeated_inventory_summary_preserves_source_lines():
+    case = inventory(INVENTORY + "\nStaleness = 45 ms\nTuned SQL | Staleness = 0 ms")
+    confirm_readings(case)
+    review = (await run(case)).verdict.review
+    assert review["reason"].count("45 ms fails") == 1
+    assert {ref["location"]["quote_line"] for r in review["checks"]
+            for ref in r["citations"] if ref["metric"] == "staleness"} == {2, 4, 5}
+
+
+def test_inline_workload_is_not_a_second_prose_reading():
+    from app.evidence.observations import preview_rows
+    case = inventory("p95 latency = 130 ms at 450 RPS")
+    preview = preview_rows(as_draft(case), case.evidence, confirm_readings(case))
+    assert not preview["readings"]
+    assert len(preview["explicit"]) == 1 and not preview["explicit"][0]["issue"]
+
+@pytest.mark.parametrize("unclear", [
+    "NoSQL recorded staleness of 0 to 45 ms.",
+    "NoSQL showed about 30 ms of staleness.",
+    "NoSQL recorded staleness of 0–45 ms.",
+])
+def test_ambiguous_adverse_freshness_cannot_hide_behind_a_pass(unclear):
+    case = inventory("NoSQL showed 0 ms of staleness.\n" + unclear, "")
+    p = confirm_readings(case)
+    check = assess(case, "trial", case.requirements[1], case.evidence)
+    assert p["skipped"] and "Proposal" in check.rejected_options
+    assert not any(r.option == "Proposal" and r.meets for r in check.citations)
+
+
+async def test_explicit_freshness_only_cannot_qualify_pilot():
+    from app.evidence.observations import preview_rows
+    case = inventory("Staleness = 45 ms\nTuned SQL | Staleness = 0 ms", "")
+    p = preview_rows(as_draft(case), case.evidence, confirm_readings(case))
+    assert not p["readings"] and len(p["explicit"]) == 2
+    review = (await run(case)).verdict.review
+    assert review["outcome"] == "NOT_JUSTIFIED" and not review["investigation"]["option"]
+    assert all(not r["citations"] for r in review["checks"] if "Staleness" not in r["label"])

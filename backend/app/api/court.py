@@ -477,12 +477,43 @@ async def run_what_if_scenario(case_id: str, req: WhatIfRequest, db: AsyncSessio
         f"# Hypothetical only · {scenario_id} · baseline {run.run_id}\n\n"
         f"{req.kind} {req.target_id} — {req.original} → {req.proposed} ({req.units})\n\n"
         + result.report.markdown_content)
+    if req.kind == "requirement":
+        old_pilot = (snapshot.get("baseline_investigation") or {}).get("option")
+        option = snapshot["baseline_option"] or old_pilot or "Proposal"
+        snapshot["failed_limit"] = failed_limit(result.verdict.review, req.target_id, option)
     snapshot["result"] = result.model_dump(mode="json")
     db.add(ScenarioDB(scenario_id=scenario_id, run_id=run.run_id, change_json=json.dumps(change),
                       snapshot_json=json.dumps(snapshot)))
     db.add(runs.audit(run, "SCENARIO_COMPLETED", scenario_id=scenario_id, target_id=req.target_id))
     await db.commit()
     return snapshot
+
+
+def failed_limit(review, target_id, option):
+    """Explain a lost option using the verifier's normalized values."""
+    from decimal import Decimal
+    from app.decision_graph.review import equivalent_limit
+
+    row = next((r for r in review["checks"] if r["target_id"] == target_id), None)
+    if not row or row["conflict"]:
+        return
+    limit = equivalent_limit(row["label"])
+    if isinstance(limit, str):
+        return
+    (_, unit, threshold), op, *_ = limit
+    refs = [c for c in row["citations"] if c["option"] == option]
+    if not refs or any(c["meets"] for c in refs):
+        return
+    actual = Decimal(refs[0]["value"])
+    if unit == "s" and row["label"].lower().endswith(" min") and actual % 60 == threshold % 60 == 0:
+        unit, actual, threshold = "min", actual / 60, threshold / 60
+
+    def display(value):
+        return f"${value:,f}" if unit == "usd" else f"{value:f} {unit}".strip()
+
+    why = (f"must be strictly {op} {display(threshold)}" if actual == threshold else
+           f"{display(abs(actual - threshold))} {'above' if actual > threshold else 'below'} the limit")
+    return f"{option} measured {display(actual)}, {why}."
 
 
 @router.post("/{case_id}/runs/{run_id}/scenarios/{scenario_id}/adopt")

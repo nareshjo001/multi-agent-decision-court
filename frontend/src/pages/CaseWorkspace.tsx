@@ -334,7 +334,17 @@ function Workspace({id}: {id: string}) {
         {review && <ReviewTrace review={review} onInspect={inspect}/>}
       </> : <p>No graph saved for this attempt.</p>)}
       {tab === 'evidence' && legacy && <p>No versioned sources saved for this legacy result.</p>}
-      {tab === 'evidence' && !legacy && <EvidenceExplorer caseId={id} version={current.version} evidence={data.evidence || []}
+      {tab === 'evidence' && !legacy && <EvidenceExplorer key={id} caseId={id}
+        onReview={eid => {
+          navigate('draft');
+          requestAnimationFrame(() => {
+            const row = document.getElementById('source-' + eid) as HTMLDetailsElement | null;
+            if (!row) return;
+            row.open = true;
+            row.scrollIntoView({block:'center'});
+            row.querySelector('input')?.focus({preventScroll:true});
+          });
+        }} version={current.version} evidence={data.evidence || []}
         readOnly={!editable} focus={source} onBack={() => inspect(target)}
         onEvidenceUploaded={() => {setTarget(''); setSource(undefined); void refresh(); }}/>}
       {tab === 'debate' && <AdversarialDebateView proposal={legacy ? undefined : data.proposed_decision} argumentsList={snapshot?.arguments ?? []}

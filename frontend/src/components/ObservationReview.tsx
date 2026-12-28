@@ -11,11 +11,13 @@ export type Edits = {
 const control = 'rounded-lg border border-slate-600 bg-slate-950 p-2 text-sm text-slate-100 min-w-0 max-w-full';
 const empty: Edits = {readings:[], judgments:[], definitions:{}};
 
-export function ObservationReview({item, draft, included, onChange}: {
+export function ObservationReview({item, draft, included, onChange, onStatus}: {
   item: CaseResponse; draft:DraftInput; included:string[];
   onChange:(value:Edits)=>void;
+  onStatus:(value:string)=>void;
 }) {
   const request = JSON.stringify({draft, included});
+  const [retry, setRetry] = useState(0);
   const [response, setResponse] = useState<{request:string; result?:ObservationPreview; error?:string}>();
   const [chosen, setChosen] = useState<Record<string,string>>({});
   const [notes, setNotes] = useState<Judgment[]>([]);
@@ -35,10 +37,25 @@ export function ObservationReview({item, draft, included, onChange}: {
       });
     }, 240);
     return () => { active = false; clearTimeout(timer); };
-  }, [id, version, request, onChange]);
+  }, [id, version, request, onChange, retry]);
 
   const source = (eid:string) => item.data.evidence.find(e => e.evidence_id === eid)?.metadata;
-  const signature = JSON.stringify([included, draft.current_system, draft.proposed_decision, draft.alternatives, draft.workload]);
+  const signature = JSON.stringify([draft.current_system, draft.proposed_decision, draft.alternatives, draft.workload]);
+  // Clear removed choices immediately, even when a user toggles twice before the debounced request.
+  useEffect(() => {
+    const kept = new Set(response?.result?.readings.filter(r => included.includes(r.evidence_id)).map(r => r.key));
+    setAccepted(previous => previous.filter(key => kept.has(key)));
+    setChosen(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => kept.has(key))));
+    setNotes(previous => previous.filter(n => response?.result?.lines.some(l => l.key === n.key && included.includes(l.evidence_id))));
+    setScopes({});
+  }, [included]);
+  // Preserve only still-visible selections inside this version. Re-including a removed row requires approval.
+  useEffect(() => {
+    if (!preview) return;
+    const valid = new Set(preview.readings.map(r => r.key));
+    setAccepted(previous => previous.filter(key => valid.has(key)));
+    setNotes(previous => previous.filter(n => preview.lines.some(l => l.key === n.key)));
+  }, [preview]);
   useEffect(() => { setScopes({}); setNotes([]); setAccepted([]); setChosen({}); }, [signature]);
   useEffect(() => {
     if (!preview) return;
@@ -49,14 +66,33 @@ export function ObservationReview({item, draft, included, onChange}: {
     onChange({readings, judgments, definitions});
   }, [preview, scopes, accepted, notes, chosen, onChange]);
 
-  if (!preview) return <p className="text-sm text-amber-200">{response?.request === request ? response.error : 'Checking supported requirements…'}</p>;
+  const remaining = preview?.readings.filter(r =>
+    source(r.evidence_id)?.origin === 'measurement' && !accepted.includes(r.key)) ?? [];
+  React.useLayoutEffect(() => {
+    const status = preview ? [
+      preview.explicit.length + ' explicit rows',
+      remaining.length + ' awaiting confirmation',
+      preview.skipped.length + ' skipped',
+      [...preview.explicit, ...preview.readings].filter(r => r.issue).length + ' flagged'
+    ].join(' · ') : '';
+    onStatus(status);
+  }, [preview, remaining.length, onStatus]);
+  if (!preview) return response?.request === request && response.error ?
+    <div role="alert">Preview unavailable. {response.error}
+      <button type="button" className="ml-2 underline" onClick={() => {setResponse(undefined); setRetry(n => n+1);}}>Retry preview</button>
+    </div> : <p className="text-sm text-amber-200">Checking supported requirements…</p>;
   const {options, lines, readings, definitions, skipped, manual, checks} = preview;
   if (!Object.keys(checks).length) return null;
   const label = (option:string) => option === 'Current' ? draft.current_system || 'Current' :
     option === 'Proposal' ? draft.proposed_decision || 'Proposal' : option;
   const optionList = options.map(name => <option key={name} value={name}>{label(name)}</option>);
+  const warning = (row:ObservationPreview['explicit'][number]) => <>
+    {row.scope && <p>{row.scope}</p>}
+    {row.repeat && <p className="text-amber-200">Possible repeated observation. Check whether these are separate tests.</p>}
+    {row.issue && <p className="text-amber-200">Excluded from proof · {row.issue}</p>}
+  </>;
   const groups = [...new Set(readings.map(r => r.evidence_id + ':' + r.line))];
-  return <section className="space-y-4 rounded-xl border border-indigo-400/40 p-4 text-sm">
+  return <section id="reading-review" tabIndex={-1} className="scroll-mt-28 space-y-4 rounded-xl border border-indigo-400/40 p-4 text-sm">
     <h3 className="font-semibold text-indigo-200">Check measurements before review</h3>
     {Object.entries(checks).map(([name, status]) => <p key={name}>{name} · {status}</p>)}
     {definitions.map(metric => <label className="block" key={metric}>Confirm shared scope · {metric}
@@ -68,8 +104,19 @@ export function ObservationReview({item, draft, included, onChange}: {
         placeholder="Leave blank if the conditions differ" value={scopes[metric] || ''}
         onChange={e => setScopes({...scopes,[metric]:e.target.value})}/>
     </label>)}
-    {!!readings.length && <p>Review each highlighted value and its option. Only checked readings enter verification.
-      Missing a measurement? Add a dated source in Evidence &amp; Documents. Unresolved competing observations can block approval.</p>}
+    {!!preview.explicit.length && <div className="space-y-2">
+      <p>Explicit rows are checked when you confirm the included source. Exclude its excerpt or supply a corrected source to remove a row.</p>
+      {preview.explicit.map(row => <div key={row.key} className="break-words rounded-lg bg-slate-950/70 p-3">
+        <p>Explicit row included with source · {row.source} · line {row.line} · {source(row.evidence_id)?.workload || 'Load unknown'}</p>
+        <p>{label(row.option) || 'Unknown option'} · {row.metric} · {row.normalized}</p>
+        <blockquote>{row.quote}</blockquote>{warning(row)}
+      </div>)}
+    </div>}
+    {!!readings.length && <p>Confirm each highlighted observation and its option. Unchecked prose remains unverified.
+      Confirming a reading preserves what was measured. The review still checks whether it applies.</p>}
+    {!!remaining.length && <button className="underline" type="button" onClick={() =>
+      document.getElementById('reading-' + remaining[0].key)?.querySelector<HTMLElement>('select,input')?.focus()}>
+      Next unconfirmed reading · {remaining.length} remaining</button>}
     {groups.map(group => {
       const rows = readings.filter(r => r.evidence_id + ':' + r.line === group);
       const first = rows[0], meta = source(first.evidence_id);
@@ -80,7 +127,10 @@ export function ObservationReview({item, draft, included, onChange}: {
           {Array.from(first.quote).slice(i ? rows[i-1].end : 0,r.start).join("")}<mark className="bg-indigo-800 text-white">{r.raw}</mark>
         </React.Fragment>)}{Array.from(first.quote).slice(rows[rows.length-1].end).join("")}</p>
         {meta?.origin !== 'measurement' && <p className="text-amber-200">Add this report as a Measurement with the test conditions to confirm readings.</p>}
-        {rows.map(r => <div key={r.key} className="flex flex-wrap items-center gap-3 border-t border-slate-800 pt-2">
+        {rows.map(r => <div id={'reading-' + r.key} key={r.key} className="flex flex-wrap items-center gap-3 border-t border-slate-800 pt-2">
+          <span className="text-xs text-indigo-200">{meta?.origin !== 'measurement' ? 'Context only' :
+            accepted.includes(r.key) ? 'Confirmed' : 'Needs confirmation'}</span>
+          {warning(r)}
           {!r.option && <select aria-label={'Identify option for ' + r.raw} className={control}
             value={chosen[r.key] || ''} onChange={e => {setChosen({...chosen,[r.key]:e.target.value}); setAccepted(accepted.filter(k => k !== r.key));}}>
             <option value="">Which option?</option>{optionList}</select>}
@@ -90,7 +140,7 @@ export function ObservationReview({item, draft, included, onChange}: {
         </div>)}
       </fieldset>;
     })}
-    {skipped.map(text => <p key={text} className="text-amber-200">{text}</p>)}
+    {skipped.map((text,i) => <p key={i} className="text-amber-200">Needs clarification · {text}</p>)}
     {!!lines.length && manual.map(criterion => <details key={criterion} className="space-y-3">
       <summary className="cursor-pointer text-indigo-200">Reviewer judgment · {criterion}</summary>
       <p>Attribute each judgment to a source line. Leave it open if the evidence is unclear.</p>

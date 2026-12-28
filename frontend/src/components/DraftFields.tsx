@@ -133,6 +133,7 @@ export function ReviewDraft({ item, scope, active, onConfirmed }: {
     }
     setForm(next);
   }
+  const [previewStatus, setPreviewStatus] = useState('');
   const [interpretation, setInterpretation] = useState<Edits>({readings:[],judgments:[],definitions:{}});
   const [priority, setPriority] = useState(d.comparison_priority || '');
   const [complexity, setComplexity] = useState(d.complexity_reason || '');
@@ -170,6 +171,7 @@ export function ReviewDraft({ item, scope, active, onConfirmed }: {
 
   async function confirm(event: React.FormEvent) {
     event.preventDefault();
+    if (selected.length && !previewStatus) return;
     setBusy(true);
     try {
       await apiClient.confirm(item.case_id, {
@@ -224,7 +226,7 @@ export function ReviewDraft({ item, scope, active, onConfirmed }: {
     </div>
     <ProviderBanner scope={scope}/>
     <h3 id="source-step" tabIndex={-1} className="scroll-mt-24 font-semibold">Source selection · add files in Evidence & Documents</h3>
-    {d.evidence.map(e => <details key={e.evidence_id} open={!included.includes(e.evidence_id)} className="rounded-lg border border-slate-700 p-3">
+    {d.evidence.map(e => <details id={'source-' + e.evidence_id} key={e.evidence_id} open={!included.includes(e.evidence_id)} className="rounded-lg border border-slate-700 p-3">
       <summary className="cursor-pointer break-words text-sm">{included.includes(e.evidence_id) ? 'Included' : 'Excluded'} · {e.source_reference} · {e.metadata?.revision || e.metadata?.source_id?.slice(-8)} {e.metadata?.workload && ' · ' + e.metadata.workload}</summary>
       <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={included.includes(e.evidence_id)}
         onChange={ev => {
@@ -232,8 +234,13 @@ export function ReviewDraft({ item, scope, active, onConfirmed }: {
           setIncluded(ev.target.checked ? [...included, e.evidence_id] : included.filter(id => id !== e.evidence_id));
         }}/>Include this excerpt</label>
       <p className="my-2 text-xs text-slate-400">{e.provenance_reason}</p>
+      <p className="text-sm text-indigo-200">{e.metadata?.replaces ? 'Replacement · review this version again' :
+        e.metadata?.observations?.length ? 'Previously reviewed · confirm readings again for a new version' :
+        'Check the source and conditions before including it'}</p>
+      {e.metadata?.observations?.map((r:{line:number; metric:string; raw:string; option:string},i:number) =>
+        <p key={i} className="text-xs text-slate-400">Previous choice · line {r.line} · {r.option} · {r.metric} · {r.raw}</p>)}
       {e.metadata?.limitations?.map((note: string) => <p key={note} className="text-xs text-amber-300">{note}</p>)}
-      <pre className="mt-3 max-h-52 overflow-auto whitespace-pre-wrap text-xs">{e.content}</pre>
+      <pre className="mt-3 max-h-52 overflow-auto whitespace-pre-wrap break-words text-xs">{e.content}</pre>
     </details>)}
     {!selected.length && <p className="text-sm text-amber-300">Without a selected source, the result will be insufficient evidence.</p>}
 
@@ -248,7 +255,7 @@ export function ReviewDraft({ item, scope, active, onConfirmed }: {
       For a nonblocking note, use “Informational: note because reason”. For a support charge,
       specify “Monthly cost including support &lt;= $10” or “Monthly cost excluding support &lt;= $10”.</p>
     <DraftFields form={form} change={updateForm} inferred={d.inferred_fields} adding={!!d.assumptions.length}/>
-    {(active || !!interpretation.readings.length || !!interpretation.judgments.length) && <ObservationReview key={item.version} item={item} draft={toDraft(form)} included={included} onChange={setInterpretation}/>}
+    {(active || !!interpretation.readings.length || !!interpretation.judgments.length) && <ObservationReview key={item.version} item={item} draft={toDraft(form)} included={included} onChange={setInterpretation} onStatus={setPreviewStatus}/>}
     {(!form.workload?.trim() || (!form.target_metric?.trim() && !claims.length)) &&
       <p className="text-sm text-amber-300">If performance determines this choice, specify the target and workload. You can continue with these unknown.</p>}
     {!!d.assumptions.length && <section className="space-y-3">
@@ -352,6 +359,9 @@ export function ReviewDraft({ item, scope, active, onConfirmed }: {
     <p role="status" className="text-sm text-indigo-200">{routeDescription()} After the review you can challenge one open dependency or reasoning claim.</p>
     {error && <p role="alert" className="text-rose-300">{String(error)}</p>}
     {!selected.length && <p className="text-amber-200">Confirming with zero sources will leave proof unresolved.</p>}
-    <button disabled={busy} className={actionStyle}>{busy ? 'Saving…' : 'Confirm inputs'}</button>
+    {!!selected.length && <p role="status">{previewStatus || 'Check the measurement preview before confirming.'}
+      <button type="button" className="ml-2 underline" onClick={() => document.getElementById('reading-review')?.focus()}>Review measurements</button>
+    </p>}
+    <button disabled={busy || (!!selected.length && !previewStatus)} className={actionStyle}>{busy ? 'Saving…' : 'Confirm inputs'}</button>
   </form>;
 }

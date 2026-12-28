@@ -65,6 +65,12 @@ def bindings(case, items, metric):
         return {}
     owners = {a.title.casefold(): a.title for a in case.alternatives}
     owners.update(current="Current", proposal="Proposal")
+    return option_bindings(owners, items, metric)
+
+
+def option_bindings(owners, items, metric):
+    if not metric or metric in {"cost", "monthly cost", "operational steps"}:
+        return {}
     names = sorted(owners, key=len, reverse=True)
     reading = re.compile(r"^(?:(?:verified|measured) )?" + re.escape(metric) + r"\s*(?:[:=]|is |of )", re.I)
     result = {}

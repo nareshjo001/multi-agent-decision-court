@@ -112,7 +112,7 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
           {!row.citations.length && <p className="text-amber-200">No verified reading for this target.</p>}
           {row.context?.map((note,i) => <button key={i} className={'block break-words ' + link}
             onClick={() => onEvidence(note.evidence_id, note.line, note.snapshot)}>
-            {note.purpose || 'Context'} · {note.reason} · {note.evidence_id} line {note.line} · {note.quote}</button>)}
+            {note.purpose === 'excluded' ? 'Excluded' : 'Context only'} · {note.purpose} · {note.reason} · {note.evidence_id} line {note.line} · {note.quote}</button>)}
           {!!row.citations.length && <details><summary>Individual evidence links</summary>
           {row.citations.map((ref,i) => <div key={i} className="rounded-lg bg-slate-950 p-3">
             <p className={['CONTRADICTS','VIOLATES'].includes(ref.relation) ? 'text-rose-300' : 'text-emerald-300'}>{ref.relation} · {ref.reason}</p>
