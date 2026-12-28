@@ -129,6 +129,9 @@ class ContextSelector:
                 hits, link = {}, None
                 exact = [i for i, line in enumerate(lines) if metric and metric_of(line) == metric]
             required = [i for i in range(len(lines)) if (eid, (m.get("line_start") or 1) + i) in scoped_lines]
+            for field in ("observations", "pending_readings", "judgments"):
+                required.extend(r["line"] - m["line_start"] for r in m.get(field, [])
+                                if (r.get("metric") == metric if metric else r.get("criterion") == text))
             if required:
                 exact = sorted(set(exact + required))
             if not (hits or link or required or (exact and not keyword_only)):
@@ -172,7 +175,8 @@ class ContextSelector:
             fingerprint = (item.content.strip(), m.get("source_id") if m.get("source_id") in qualified_sources else None,
                            m.get("incomplete_scope"), m.get("valid_until"), m.get("origin"),
                            structure_only(m), *(m.get(k) for k in (*differences, "units", "percentile")))
-            if (item.evidence_id, m.get("line_start")) in scoped_lines:
+            if (item.evidence_id, m.get("line_start")) in scoped_lines or any(
+                    m.get(k) for k in ("observations", "judgments", "pending_readings", "definitions")):
                 fingerprint += (item.evidence_id, m["line_start"])
             if fingerprint in seen:
                 record["excluded"].append({**ref, "reason": "duplicate passage"})

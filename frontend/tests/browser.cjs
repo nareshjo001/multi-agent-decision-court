@@ -7,8 +7,105 @@ const os = require('node:os');
 const path = require('node:path');
 const {chromium} = require('playwright');
 
-const origin = 'http://127.0.0.1:5173';
-const api = 'http://127.0.0.1:8000/api';
+const REPORT = "Forklift Market | SYNTHETIC architecture rehearsal | 2026-12-18\nSix engineers, one on-call rotation. Two of the last four releases delayed checkout fixes because a catalog change had to roll back with them. The candidate split gives orders, inventory and catalog separate releases. The modular build keeps one deployment, adds module boundaries and moves catalog indexing off the checkout thread.\nWe replayed 600 requests per second in staging for 30 minutes per build after warm-up, using 80% browsing, 15% cart changes and 5% checkouts. Checkout p95 latency was 418 ms on the current monolith, 218 ms with microservices and 264 ms on the modular monolith.\nThe November sandbox bills were $2900 for the current monolith, $4650 for microservices and $3290 for the modular monolith. These are monthly infrastructure costs for parallel environments, without engineering labor.\nWith the same failed release, the current monolith took 8 manual operational steps and 19 minutes to restore. Microservices needed 11 steps and 7 minutes. The modular monolith took 6 steps and 9 minutes. The drill ended when successful checkouts recovered.\nThe services pilot could ship catalog independently but required tracing, queue monitoring and a second deployment pipeline. The modular build still shares its release window. One drill per build, no production traffic or regional outage.";
+const INVOICES = "Current invoice web p95 latency was 450 ms. Remote renderer recorded 140 ms. Batch worker clocked 188 ms. Local spool reached 192 ms.\nInvoice service logged 4 deployments per week for Batch worker and 2 deployments per month for Local spool.";
+const ORDERS = "The current consumer recorded throughput of 320 RPS. Fast queue managed 720 RPS. Outbox measured 630 RPS.\nFast queue logged 1 duplicate charge during recovery.\nThe target for Fast queue was 0 duplicate charges.\nOwnership of the queue is undecided.";
+
+async function architecture(page) {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.setDefaultTimeout(15000);
+  await page.route('**/*', route => [origin, new URL(api).origin, 'http://localhost:18000'].includes(new URL(route.request().url()).origin)
+    ? route.continue() : route.abort());
+  const cases = [
+    ['Checkout', 'Split orders inventory and catalog into microservices', 'Current monolith', 'Modular monolith',
+      ['p95 latency < 300 ms','Monthly cost <= $4000','Operational steps <= 8','Rollback time <= 10 min'],
+      'Prefer independent catalog releases', REPORT, 12, 'Failed release to successful checkouts, one drill per build'],
+    ['Invoices', 'Remote renderer', 'Current invoice web', 'Batch worker\nLocal spool',
+      ['p95 latency < 200 ms','Deployments per week >= 3'], '', INVOICES, 5, 'Invoice service, one observed week ending December 18'],
+    ['Order replay','Fast queue','Current consumer','Outbox', ['Throughput >= 600 RPS','Duplicate charges <= 0'],
+      'Clear ownership', ORDERS, 4, '']
+  ];
+  const button = name => page.getByRole('button',{name,exact:true});
+  const fill = (name, value) => page.getByLabel(name, {exact:true}).fill(value);
+  for (const [problem, proposal, current, alt, limits, preference, report, total, scope] of cases) {
+    const start = Date.now();
+    await page.goto(origin + '/create');
+    await page.evaluate(() => { window.clicks=0; document.addEventListener('click',()=>window.clicks++); });
+    await page.getByLabel('Problem or symptom').fill(problem);
+    await page.getByLabel('Proposed change').fill(proposal);
+    await fill('Current system',current);
+    await fill('Alternatives',alt);
+    await fill('Workload','600 RPS');
+    await fill('Hard requirements', limits.join('\n'));
+    await fill('Claims to check',limits[0]);
+    await button('Open draft for review').click();
+    if (preference) await fill('Soft requirements',preference);
+    await button('Evidence & Documents').click();
+    await page.getByLabel('Source type').selectOption('measurement');
+    await page.getByLabel('Or upload a measurement report').setInputFiles({
+      name:problem + '.txt',mimeType:'text/plain',buffer:Buffer.from(report)});
+    const form = page.locator('form:visible');
+    for (const [title,value] of Object.entries({'Environment':'staging','Workload':'600 RPS',
+      'Time window':problem==='Invoices'?'one week':'30 minutes','Test method':'warm replay and recovery drill',
+      'Observation date and time':'2026-12-18', 'Units':problem==='Order replay'?'rps':'ms',
+      'Percentile':problem==='Order replay'?'':'p95'})) await form.getByLabel(title,{exact:true}).fill(value);
+    await button('Preview source').click();
+    await button('Add to draft').click();
+    await page.getByText('Added to the draft.', {exact:false}).first().waitFor();
+    await button('Review draft').click();
+    await page.getByLabel('Include this excerpt').check();
+    const suggestions = page.locator('fieldset:visible input[type=checkbox]');
+    await suggestions.first().waitFor();
+    const ambiguous = await page.getByLabel(/Identify option for/).count();
+    console.log('Preview',problem,await suggestions.count(),'ambiguous',ambiguous);
+    assert.equal(await suggestions.count(),total);
+    assert.equal(ambiguous,0);
+    if (scope) await page.getByLabel(/Confirm shared scope/).fill(scope);
+    for (const field of await suggestions.all()) await field.check();
+    if (problem==='Checkout') {
+      await page.getByText('Reviewer judgment · ' + preference).click();
+      for (const [name,index,stance,reason] of [['Proposal',1,'supports','Catalog shipped independently in the pilot'],
+        ['Modular monolith',2,'opposes','Still shares the release window']]) {
+        await page.locator('details[open] select:visible').filter({has:page.locator('option[value="supports"]')}).nth(index).selectOption(stance);
+        await page.getByLabel('Source for '+name).selectOption({index:6});
+        await page.getByLabel('Reason for '+name).fill(reason);
+      }
+    }
+    const save = page.waitForResponse(r => r.url().endsWith('/confirm'));
+    await button('Confirm inputs').click();
+    const saved = await save;
+    assert(saved.ok(), await saved.text());
+    const reply = page.waitForResponse(r => r.url().includes('/court/start'));
+    await button('Review decision').click();
+    const result = await (await reply).json();
+    const review = result.verdict.review;
+    assert.deepEqual(review.calls,[]);
+    const refs = review.checks.filter(r => r.hard).flatMap(r => r.citations);
+    console.log(problem,review.outcome,refs.map(c=>[c.option,c.location.raw,c.location.quote_line]),'clicks',
+      await page.evaluate(()=>window.clicks),'ms',Date.now()-start);
+    assert.equal(refs.length,total);
+    if (problem==='Checkout') {
+      assert.equal(review.investigation.option,'Modular monolith');
+      assert(result.report.markdown_content.includes(review.investigation.summary));
+      await page.getByText('Limited pilot only',{exact:false}).first().waitFor();
+      await button('Evidence & graph').click();
+      await page.getByText('Limited pilot only',{exact:false}).first().waitFor();
+    } else if (problem==='Invoices') {
+      const weekly=refs.filter(c=>c.metric==='deployments per week');
+      assert.deepEqual(weekly.map(c=>c.option),['Batch worker']);
+    } else {
+      assert.equal(review.outcome,'NOT_JUSTIFIED');
+      assert(!review.investigation.option);
+      assert.equal(refs.find(c=>c.metric==='duplicate charges').value,'1');
+    }
+    assert.deepEqual(errors, []);
+    console.log('PASS',problem);
+  }
+}
+
+const origin = 'http://127.0.0.1:15173';
+const api = 'http://127.0.0.1:18000/api';
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'court-smoke-'));
 const db = path.join(folder, 'synthetic.sqlite');
 const limit = 'p95 latency < 200 ms';
@@ -18,8 +115,10 @@ async function start() {
   const script = [
     'import sys, threading, uvicorn',
     'sys.path.insert(0, sys.argv[1])',
+    'import app.config',
+    'app.config.DEMO_ORIGINS = ("http://127.0.0.1:15173",)',
     'from app.main import app',
-    'server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8000, access_log=False))',
+    'server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=18000, access_log=False))',
     'def stop():',
     '    sys.stdin.readline()',
     '    server.should_exit = True',
@@ -37,10 +136,10 @@ async function start() {
     worker.once('error', reject);
     worker.once('exit', () => {
       clearTimeout(timer);
-      reject(Error('Worker exited. Check dependencies and port 8000.'));
+      reject(Error('Worker exited. Check dependencies and port 18000.'));
     });
     worker.stderr.on('data', chunk => {
-      if (String(chunk).includes('Uvicorn running on http://127.0.0.1:8000')) {
+      if (String(chunk).includes('Uvicorn running on http://127.0.0.1:18000')) {
         clearTimeout(timer);
         resolve();
       } else if (String(chunk).includes('ERROR')) console.error(String(chunk));
@@ -66,7 +165,7 @@ async function exercise(page) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.setDefaultTimeout(10000);
-  await page.route('**/*', route => [origin, new URL(api).origin, 'http://localhost:8000'].includes(new URL(route.request().url()).origin)
+  await page.route('**/*', route => [origin, new URL(api).origin, 'http://localhost:18000'].includes(new URL(route.request().url()).origin)
     ? route.continue() : route.abort());
   const post = async (url, options = {}) => {
     const result = await page.request.post(api + url, options);
@@ -469,10 +568,13 @@ async function exercise(page) {
     await start();
     const vite = await import('vite');
     const react = (await import('@vitejs/plugin-react')).default;
-    server = await vite.createServer({configFile: false, envFile: false, plugins: [react()],
-      server: {host: '127.0.0.1', port: 5173, strictPort: true}});
+    server = await vite.createServer({configFile: false, envFile: false, plugins: [react(), {name:'local-test', configResolved(config){ config.env.VITE_API_ORIGIN = new URL(api).origin; }}],
+      server: {host: '127.0.0.1', port: 15173, strictPort: true}});
     await server.listen();
     browser = await chromium.launch({channel: process.env.COURT_BROWSER || 'msedge', headless: true});
+    const fresh = await browser.newPage();
+    await architecture(fresh);
+    await fresh.close();
     await exercise(await browser.newPage());
   } finally {
     await browser?.close();

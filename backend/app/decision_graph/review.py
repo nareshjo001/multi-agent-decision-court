@@ -121,6 +121,12 @@ class GraphReview:
             else:
                 target.status = (RequirementStatus.UNSATISFIED if negative else
                                  RequirementStatus.SATISFIED if positive else RequirementStatus.UNKNOWN)
+                for note in check.context:
+                    if note.get("purpose") == "judgment" and note["option"] == "Proposal":
+                        if note["stance"] == "supports":
+                            target.status = RequirementStatus.SATISFIED
+                        elif note["stance"] == "opposes":
+                            target.status = RequirementStatus.UNSATISFIED
                 target.supporting_factors = [c.reason for c in positive]
                 target.violating_factors = [c.reason for c in negative]
                 if positive or negative:
@@ -130,6 +136,7 @@ class GraphReview:
             status = target.status.value
             label = target.statement if claims else target.description
             facts = [c.reason for c in negative + positive]
+            facts.extend(n["reason"] for n in check.context if n.get("purpose") == "judgment")
             reason = " ".join(facts + check.gaps)
             row = dict(check.model_dump(mode="json"), label=label, status=status, hard=hard,
                        kind="claim" if claims else "requirement", conflict=conflict, reason=reason)
@@ -179,6 +186,8 @@ class GraphReview:
             from app.orchestration.options import apply_tradeoffs, explain_local
             apply_tradeoffs(self, outcome)
             explain_local(self, outcome)
+            from app.orchestration.investigation import advise
+            advise(self, outcome)
         verdict.review = {**self.state(), **outcome, "proposed_verdict": verdict.verdict.value}
         verdict.verdict = VerdictStatus(outcome["outcome"])
         verdict.summary_verdict_rationale = outcome["reason"]
@@ -212,7 +221,7 @@ def comparable(refs):
     # Different benchmark environments or sampling windows do not establish an improvement.
     if not refs or refs[0]["metric"] in {"cost", "monthly cost", "operational steps"}:
         return True
-    fields = ("environment", "time_window", "methodology")
+    fields = ("environment", "time_window", "methodology", "definition")
     return len({tuple(r["location"].get(k) for k in fields) for r in refs}) == 1
 
 
@@ -283,9 +292,9 @@ def target_limits(goal, units):
     return {equivalent_limit(v) for v in (goal.strip(), goal.strip() + " " + (units or ""))}
 
 
-def shortlist(rows, names, priority=""):
+def shortlist(rows, names, priority="", *, qualified=False):
     """Partial order on worst observed values, with no weights or name-based tie-break."""
-    candidates = [name for name in names if comparison(rows, name)
+    candidates = [name for name in names if (qualified or comparison(rows, name))
                   and not any(name in r.get("rejected_options", []) for r in rows)]
 
     def dominates(a, b):
@@ -345,7 +354,7 @@ def recommend(case, rows, obligations=None):
             target_gap = "No matching check for the stated target — " + case.target_metric
             unknown.append(target_gap)
     alternatives = sorted((a.title for a in case.alternatives), key=str.casefold)
-    eligible = shortlist(rows, ["Current", *alternatives], case.comparison_priority)
+    eligible = shortlist([r for r in rows if r["hard"] or r["kind"] == "claim"], ["Current", *alternatives], case.comparison_priority)
     simpler = eligible[0] if len(eligible) == 1 else None
     if simpler in alternatives:
         # The proposal stays blocked. Only a separately measured, passing option may proceed.

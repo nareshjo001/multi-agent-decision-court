@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CaseResponse, DecisionCaseData, DraftInput, ProviderScope } from '../types';
+import { ObservationReview, Edits } from './ObservationReview';
 import { apiClient } from '../api/client';
 
 export const inputStyle = 'mt-1.5 block w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:border-indigo-400 focus:outline-none';
@@ -132,6 +133,7 @@ export function ReviewDraft({ item, scope, active, onConfirmed }: {
     }
     setForm(next);
   }
+  const [interpretation, setInterpretation] = useState<Edits>({readings:[],judgments:[],definitions:{}});
   const [priority, setPriority] = useState(d.comparison_priority || '');
   const [complexity, setComplexity] = useState(d.complexity_reason || '');
 
@@ -183,7 +185,7 @@ export function ReviewDraft({ item, scope, active, onConfirmed }: {
             evidence_id: edit.evidence_id, line: edit.line}] : [];
         }),
         provider_scope: scope, allow_live: false, review_mode: 'verified',
-        comparison_priority: priority, complexity_reason: complexity,
+        interpretation, comparison_priority: priority, complexity_reason: complexity,
         claim_sources: claims.map((_, i) => (links[i] ?? []).filter(id => included.includes(id))),
       });
       onConfirmed();
@@ -223,7 +225,7 @@ export function ReviewDraft({ item, scope, active, onConfirmed }: {
     <ProviderBanner scope={scope}/>
     <h3 id="source-step" tabIndex={-1} className="scroll-mt-24 font-semibold">Source selection · add files in Evidence & Documents</h3>
     {d.evidence.map(e => <details key={e.evidence_id} open={!included.includes(e.evidence_id)} className="rounded-lg border border-slate-700 p-3">
-      <summary className="cursor-pointer break-words text-sm">{included.includes(e.evidence_id) ? 'Included' : 'Excluded'} · {e.source_reference} {e.metadata?.workload && ' · ' + e.metadata.workload}</summary>
+      <summary className="cursor-pointer break-words text-sm">{included.includes(e.evidence_id) ? 'Included' : 'Excluded'} · {e.source_reference} · {e.metadata?.revision || e.metadata?.source_id?.slice(-8)} {e.metadata?.workload && ' · ' + e.metadata.workload}</summary>
       <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={included.includes(e.evidence_id)}
         onChange={ev => {
           if (!ev.target.checked) setLinks(old => old.map(ids => ids.filter(id => id !== e.evidence_id)));
@@ -239,14 +241,15 @@ export function ReviewDraft({ item, scope, active, onConfirmed }: {
       <summary className="cursor-pointer font-medium text-indigo-200">How the court checks a limit</summary>
       <p className="mt-3">Use one limit per line. For example, enter <code>Cost &lt;= 10</code> as a hard requirement and add <code>Cost = 11</code> as evidence. This blocks approval.</p>
       <p className="mt-3">For <code>p95 latency &lt;= 200 ms</code>, add a measurement with the same workload, units and percentile. Link it to the claim below. On separate lines, enter <code>Current | p95 latency = 250 ms</code> and <code>p95 latency = 180 ms</code>.</p>
-      <p className="mt-3">This bounded check covers cost (including explicit support or transfer scope), latency, staleness, age, replica lag, throughput, restart survival, duplicate charges, prior reader failures and operational steps. Use whole numbers for incident counts. For immediate freshness, use <code>Staleness &lt;= 0 ms</code> with a dated measurement, workload, environment, time window and test method. Label alternative readings with their exact option name followed by a vertical bar. Unmatched text stays unverified.</p>
+      <p className="mt-3">For rollback time or recovery time use s, min or h. For weekly deployment counts use Deployments per week ≥ 3. Define a custom count such as Manual interventions per release ≤ 2 and confirm its scope below. This bounded check also covers cost (including explicit support or transfer scope), latency, staleness, age, replica lag, throughput, restart survival, duplicate charges, prior reader failures and operational steps. Use whole numbers for incident counts. For immediate freshness, use <code>Staleness &lt;= 0 ms</code> with a dated measurement, workload, environment, time window and test method. Label alternative readings with their exact option name followed by a vertical bar. Unmatched text stays unverified.</p>
     </details>
 
     <p className="text-sm text-slate-300">Unresolved assumptions and gaps block approval.
       For a nonblocking note, use “Informational: note because reason”. For a support charge,
       specify “Monthly cost including support &lt;= $10” or “Monthly cost excluding support &lt;= $10”.</p>
     <DraftFields form={form} change={updateForm} inferred={d.inferred_fields} adding={!!d.assumptions.length}/>
-    {(!form.target_metric?.trim() || !form.workload?.trim()) &&
+    {(active || !!interpretation.readings.length || !!interpretation.judgments.length) && <ObservationReview key={item.version} item={item} draft={toDraft(form)} included={included} onChange={setInterpretation}/>}
+    {(!form.workload?.trim() || (!form.target_metric?.trim() && !claims.length)) &&
       <p className="text-sm text-amber-300">If performance determines this choice, specify the target and workload. You can continue with these unknown.</p>}
     {!!d.assumptions.length && <section className="space-y-3">
       <h3 className="font-semibold">Decision dependencies</h3>
@@ -339,6 +342,8 @@ export function ReviewDraft({ item, scope, active, onConfirmed }: {
       </label>
     </details>
     <p tabIndex={-1} id="confirm-step" className="scroll-mt-24 text-sm text-slate-300">Changes since opening this version · {[
+      ...(interpretation.readings.length ? [interpretation.readings.length + ' confirmed readings'] : []),
+      ...(interpretation.judgments.length ? [interpretation.judgments.length + ' reviewer judgments'] : []),
       ...changed.map(k => labels[k]), ...Object.keys(proof).map(id => 'Dependency ' + id),
       ...(priority !== (d.comparison_priority || '') || complexity !== (d.complexity_reason || '') ? ['Comparison'] : []),
       ...(JSON.stringify(included) !== JSON.stringify(d.included_evidence_ids) ? ['Included evidence'] : []),

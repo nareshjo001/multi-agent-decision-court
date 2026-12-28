@@ -228,6 +228,8 @@ def evidence_summary(review):
             path = loc.get("path") or ref["evidence_id"]
             load = " · form workload " + loc["workload"] if loc.get("workload") else ""
             title = f"- {ref.get('option') or 'Context'} · {path} line {line}{load} · {ref['quote']}"
+            if loc.get("raw"):
+                title += f" · reading {loc['raw']} · source {ref['source_id'][-8:]}"
             if ref.get("revision"):
                 title += " · revision " + ref["revision"]
             _, roles = groups.setdefault(key, (title, []))
@@ -263,6 +265,8 @@ def draft_adr(case, verdict):
         "## Decision at a glance", f"**{review['label']}**", review["reason"],
         "Recommended by the app — " + (option or "No option selected"),
         "Proposal under review — " + case.proposed_decision,
+        *(["Next investigation — " + review["investigation"]["summary"]] if review.get("investigation") else []),
+        *["Open question — " + q for q in review.get("questions", [])],
         *evidence_summary(review),
         "Strongest objection — " + case.proposed_decision + " · " + review["objection"],
         "Next test — " + subject + " · " + review["next_check"], "Reopen when — " + subject + " · " + review["reversal"],
@@ -300,6 +304,8 @@ def draft_adr(case, verdict):
     lines.extend(["## Alternatives", *["- " + a for a in (review["alternatives"] or ["None supplied"])],
                   "## Strongest objection", review["objection"], "## Sources"])
     used = {r["evidence_id"] for row in review["checks"] for r in row["citations"]}
+    used.update(n["evidence_id"] for row in review["checks"] for n in row.get("context", [])
+                if n.get("purpose") == "judgment")
     used.update(a["citation"]["evidence_id"] for a in review.get("obligations", []) if a["citation"])
     for item in case.evidence:
         m = item.metadata

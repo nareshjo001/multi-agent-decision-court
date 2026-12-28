@@ -51,11 +51,12 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
       <h2 className="flex items-center gap-2 font-semibold"><Network size={18}/>Decision graph · {graph.nodes.length} nodes · {graph.edges.length} links</h2>
       {review?.label && <button className={link} onClick={onVerdict}>Back to recommendation</button>}
     </div>
+    {review?.investigation && <p className="rounded-lg bg-indigo-950 p-3 text-sm">{review.investigation.summary}</p>}
     {impact?.baseline && <div className="space-y-2 rounded-lg bg-slate-900 p-3 text-sm">
       <h3>Affected paths · {impact.recomputed.length} rechecked · {impact.reused.length} reused</h3>
       {impact.recomputed.map(key => <button key={key} className="block break-words text-left text-amber-200 underline"
         onClick={() => select(key)}>
-        {impact.paths.filter(p => p[1] === key).map(p => p[0] + ' → ')}
+        {impact.paths.filter(p => p[1] === key).map(p => (nodes.get(p[0])?.properties?.reference || nodes.get(p[0])?.label || p[0]) + ' → ')}
         {nodes.get(key)?.label || key} → comparison and disputes → recommendation
       </button>)}
       {!impact.recomputed.length && <p>All previously verified inputs still match.</p>}
@@ -88,7 +89,7 @@ export function DecisionGraphViewer({graph, review, selected, onSelect, onEviden
           {paths.map(({ref, roles}, i) => <div key={i} className="mt-3 space-y-2 rounded-lg bg-slate-950 p-3">
             <strong>{readingLabel(ref)}</strong>
             <button className={'block ' + link} onClick={() => onEvidence(ref.evidence_id, Number(ref.location.quote_line), ref.snapshot)}>
-              {ref.location.path || ref.evidence_id} · line {ref.location.quote_line} {ref.location.workload && ' · ' + ref.location.workload}
+              {ref.location.path || ref.evidence_id} · line {ref.location.quote_line} · {ref.source_id?.slice(-8)} {ref.location.workload && ' · ' + ref.location.workload}
             </button>
             {roles.map(({row: target, result}) => <button key={target.target_id} aria-pressed={target.target_id === node.id}
               className={'block aria-pressed:font-bold ' + link} onClick={() => select(target.target_id)}>

@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.evidence.observations import Interpretation, record
 from app.evidence.doc_ingestion import DocumentParser, Rejected, check_text
 from app.schemas.entities import Alternative, Challenge, Claim, DecisionCase, Requirement
 
@@ -51,6 +52,7 @@ class DependencyEdit(BaseModel):
 
 
 class Confirmation(BaseModel):
+    interpretation: Interpretation = Field(default_factory=Interpretation)
     assumption_ids: list[str | None] | None = None
     dependency_reviews: list[DependencyEdit] = Field(default_factory=list, max_length=128)
     model_config = ConfigDict(extra="forbid")
@@ -354,6 +356,7 @@ def confirm(case, req, reviewer="local"):
                 check_text(item.source_reference or "")
     case.claims = updated
     case.included_evidence_ids = sorted(selected)
+    record(case, draft, req.interpretation, reviewer)
     record_decisions(case, req.dependency_reviews, prior_scope, reviewer)
     case.provider_scope = req.provider_scope
     case.comparison_priority = req.comparison_priority

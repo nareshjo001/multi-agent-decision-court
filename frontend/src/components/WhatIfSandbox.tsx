@@ -23,6 +23,10 @@ function Comparison({scenario}: {scenario: Scenario}) {
   }, [scenario_id]);
   return <section className="space-y-4 break-words rounded-2xl border border-indigo-500/50 bg-slate-900 p-5">
     <h3 id="scenario-heading" tabIndex={-1} className="scroll-mt-24 text-lg font-bold">{stable ? 'Recommendation unchanged' : 'Recommendation changed'}</h3>
+    {review?.impact?.findings.map(f => <p key={f.target_id}>{f.label} · {f.before} → {f.after}</p>)}
+    {scenario.baseline_investigation?.option && scenario.baseline_investigation.option !== review?.investigation?.option &&
+      <p className="text-amber-200">Pilot withdrawn · {scenario.baseline_investigation.option}</p>}
+    {review?.investigation && <p>{review.investigation.summary}</p>}
     <p className="text-xs text-slate-400">Hypothetical · {scenario_id} · based on v{change.version} · {change.run_id}</p>
     <p className="text-indigo-200">{change.kind} · {scenario.original_label} → {limit?.label || change.proposed}
       {change.kind === 'workload' && ' ' + change.units}</p>

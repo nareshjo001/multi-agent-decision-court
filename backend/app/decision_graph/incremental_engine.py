@@ -10,7 +10,7 @@ from collections import defaultdict
 from typing import Any, Dict, List, Set
 
 from app.config import settings
-from app.decision_graph.checks import Check, LIMIT
+from app.decision_graph.checks import Check, LIMIT, normalize_limit, quantity, scoped_metric
 
 from app.schemas.enums import NodeType
 from app.decision_graph.graph_engine import DecisionGraph
@@ -60,7 +60,7 @@ def find_downstream_affected_nodes(graph: DecisionGraph, changed_node_ids: List[
 
 
 # Bump these when the deterministic rules or prompt templates change.
-POLICY_VERSION = "scoped-observations-7"
+POLICY_VERSION = "confirmed-observations-8"
 PROMPT_VERSION = "technical-review-2"
 
 
@@ -118,7 +118,9 @@ def dependencies(review, provider):
             edges[eid].append(key)
         edges["options"].append(key)
         text = target.statement if key in review.claims else target.description
-        match = LIMIT.fullmatch(text.strip())
+        match = LIMIT.fullmatch(normalize_limit(text))
+        if match and quantity(match) and scoped_metric(quantity(match)[0]):
+            edges["workload"].append(key)
         if not match or any(m in match["metric"].lower() for m in ("latency", "staleness", "throughput", "restart",
                                                                   "age", "replica lag", "duplicate charges",
                                                                   "prior reader failures")):
@@ -166,7 +168,7 @@ def prepare(review, provider, prior=None, force=False):
                     row = rows[key]
                     check = Check.model_validate(row)
                     # Rebind explanatory notes to this version's selection and open obligations.
-                    check.context = [n for n in check.context if n.get("purpose") in (None, "excluded", "workload")]
+                    check.context = [n for n in check.context if n.get("purpose") in (None, "excluded", "workload", "judgment")]
                     if (check.run_id != prior["run_id"] or check.version != prior["version"]
                             or check.case_id != review.case.case_id):
                         raise ValueError()

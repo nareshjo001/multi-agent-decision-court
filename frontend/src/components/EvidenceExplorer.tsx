@@ -41,7 +41,7 @@ export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded,
   </label>;
   async function send(ev: React.FormEvent) {
     ev.preventDefault();
-    const input = origin === 'file' ? file : new File([text], origin + '.txt', {type: 'text/plain'});
+    const input = origin === 'file' || (origin === 'measurement' && file) ? file : new File([text], origin + '.txt', {type: 'text/plain'});
     if (!input) return;
     if (input.size > 2097152) { setMessage('Excluded locally. Select a file up to 2 MiB.'); return; }
     setBusy(true);
@@ -52,7 +52,7 @@ export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded,
       const result = await apiClient.uploadDocument(caseId, input, metadata, preview, replacement || undefined, version);
       if (preview) {
         setPreview(undefined);
-        setReplacement('');
+        setReplacement(''); setFile(undefined); setText('');
         setMessage('Added to the draft. Review the selection before starting.');
         onEvidenceUploaded();
       } else setPreview(result);
@@ -97,7 +97,11 @@ export function EvidenceExplorer({caseId, version, evidence, onEvidenceUploaded,
         {origin === 'file' ? <>
           <input aria-label="Select source file" className="block max-w-full text-sm" type="file" required onChange={e => setFile(e.target.files?.[0])}/>
           {field('path', 'Relative path including filename · defaults to filename')}
-        </> : <label className="block text-sm">Exact excerpt<textarea className={inputStyle} rows={5} required value={text} onChange={e => setText(e.target.value)}/></label>}
+        </> : origin === 'measurement' && file ? <div>{file.name} <button type="button" className="underline" onClick={() => setFile(undefined)}>Use pasted text instead</button></div> :
+          <label className="block text-sm">Exact excerpt<textarea className={inputStyle} rows={5} required value={text} onChange={e => setText(e.target.value)}/></label>}
+        {origin === 'measurement' && !file && !text && <label className="block text-sm">Or upload a measurement report
+          <input type="file" className="block" onChange={e => setFile(e.target.files?.[0])}/>
+        </label>}
         {field('revision', 'Reviewed revision · a snapshot is recorded automatically')}
         {origin === 'measurement' && <div className="grid gap-3 sm:grid-cols-2">
           {field('workload','Workload')}{field('environment','Environment')}{field('time_window','Time window')}{field('methodology','Test method')}

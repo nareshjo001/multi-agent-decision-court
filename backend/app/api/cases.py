@@ -145,6 +145,20 @@ async def get_version(case_id: str, version: int, db: AsyncSession = Depends(get
     return json.loads(old.snapshot_json)
 
 
+@router.post("/{case_id}/observations")
+async def preview_observations(case_id: str, version: int, draft: Draft, included: list[str],
+                               db: AsyncSession = Depends(get_db)):
+    from app.evidence.observations import candidates
+    case = read(await require_case(db, case_id))
+    if case.version != version:
+        raise HTTPException(409, "Draft changed. Refresh the review.")
+    try:
+        check_fields(draft)
+        return candidates(draft, [e for e in case.evidence if e.evidence_id in included], version)
+    except Rejected as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.post("/{case_id}/confirm")
 async def confirm_draft(case_id: str, req: Confirmation, db: AsyncSession = Depends(get_db)):
     row = await require_case(db, case_id)

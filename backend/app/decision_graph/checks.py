@@ -41,9 +41,20 @@ class Check(BaseModel):
 # Other text remains visible as a gap, never accepted by keyword overlap.
 COUNT_METRICS = {"duplicate charges", "prior reader failures"}
 TIME_METRICS = {"staleness", "replica lag", "age"}
+DURATIONS = {"rollback time", "recovery time", "mean recovery time"}
+SECONDS = {"s": 1, "sec": 1, "second": 1, "seconds": 1, "min": 60, "minute": 60,
+           "minutes": 60, "h": 3600, "hour": 3600, "hours": 3600}
+WEEKLY = "deployments per week"
+
+
+def scoped_metric(metric):
+    return metric in DURATIONS or metric == WEEKLY or metric.endswith(" per release")
+
+
 METRIC = (r"(?P<metric>(?:monthly )?(?:cost|budget|spend)|(?:p\d{2,3} )?latency|staleness|throughput|operational steps|restart survival|"
-          r"duplicate charges|prior reader failures|replica lag|age)")
-NUMBER = r"(?P<currency>\$?)\s*(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>ms|s|usd|rps|requests/sec|steps|%)?"
+          r"duplicate charges|prior reader failures|replica lag|age|rollback (?:duration|time)|(?:mean )?(?:service )?recovery (?:time|duration)|"
+          r"deployment frequency|deployments per week|[a-z][a-z -]{1,48} per release)")
+NUMBER = r"(?P<currency>\$?)\s*(?P<number>\d+(?:\.\d+)?)\s*(?P<unit>ms|s|usd|rps|requests/sec|steps|%|sec|seconds?|min|minutes?|h|hours?|deployments/week|deployments per week)?"
 LIMIT = re.compile(
     r"(?:the )?" + METRIC + r"\s*(?:must be |must stay |is )?"
     r"(?P<op><=|>=|<|>|≤|≥|at most|at least|under|below|above|no more than|cap(?: of)?|limit(?: of)?|maximum)"
@@ -56,6 +67,22 @@ ALIASES = {"under": "<", "below": "<", "above": ">", "at least": ">=", "≥": ">
 def quantity(match):
     key = match["metric"].lower().replace("budget", "cost").replace("spend", "cost")
     unit = (match["unit"] or "").lower().replace("requests/sec", "rps")
+    if not key.endswith(" per release"):
+        key = key.replace("service recovery", "recovery").replace("duration", "time")
+    if key in DURATIONS:
+        if match["currency"] or unit not in SECONDS:
+            return None
+        return key, "s", Decimal(match["number"]) * SECONDS[unit]
+    if key in (WEEKLY, "deployment frequency") or key.endswith(" per release"):
+        if match["currency"] or not match["number"].isdigit():
+            return None
+        if key == "deployment frequency":
+            return (WEEKLY, "deployments/week", Decimal(match["number"])) if unit in (
+                "deployments/week", WEEKLY) else None
+        if unit or re.search(r"\b(latency|staleness|cost|steps|throughput|age|lag|survival|"
+                             r"rollback|recovery|deployments?|charges|failures)\b", key.removesuffix(" per release")) and key != WEEKLY:
+            return None
+        return key, "deployments/week" if key == WEEKLY else "count/release", Decimal(match["number"])
     if match["currency"]:
         if unit not in ("", "usd"):
             return None
@@ -66,7 +93,7 @@ def quantity(match):
         return None
     if "cost" in key and unit not in ("", "usd"):
         return None
-    if key == "operational steps" and unit not in ("", "steps"):
+    if key == "operational steps" and (unit not in ("", "steps") or not match["number"].isdigit()):
         return None
     if key in COUNT_METRICS and (unit or not match["number"].isdigit()):
         return None
@@ -215,6 +242,16 @@ def scope_notes(evidence, metric, options, check, scoped):
     return notes
 
 
+def reviewed_lines(item, metric):
+    meta = item.metadata
+    for offset, quote in enumerate(item.content.splitlines()):
+        yield offset, quote, None
+        for r in meta.get("observations", []):
+            if (r["metric"] == metric and r["line"] == meta["line_start"] + offset
+                    and r["quote"] == quote and quote[r["start"]:r["end"]] == r["raw"]):
+                yield offset, quote, r
+
+
 def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) -> Check:
     claim = hasattr(target, "claim_id")
     text = target.statement if claim else target.description
@@ -227,7 +264,25 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
     if not evidence:
         check.gaps.append("No linked source. Select an excerpt for this check.")
     if not limit:
-        check.gaps.append("No directly checkable limit. Specify the metric, comparator and units.")
+        if not claim:
+            for item in evidence:
+                meta = item.metadata
+                for note in meta.get("judgments", []):
+                    offset = note["line"] - meta["line_start"]
+                    lines = item.content.splitlines()
+                    if (meta.get("incomplete_scope") or structure_only(meta) or text != note["criterion"] or not 0 <= offset < len(lines)
+                            or lines[offset] != note["quote"] or not valid_source(item, note["line"])
+                            or (meta.get("valid_until") and str(meta["valid_until"]) < date.today().isoformat())):
+                        continue
+                    reason = (f"Reviewer {note['reviewer']} · v{note['version']} · {note['option']} "
+                              f"{note['stance']} — {note['reason']}")
+                    check.context.append(dict(note, reason=reason, purpose="judgment", location=location(item),
+                                              snapshot=meta["snapshot"], source_id=meta["source_id"]))
+            if any(n["option"] == "Proposal" for n in check.context):
+                return check
+        check.gaps.append("No directly checkable limit. Specify the metric, comparator and units."
+                          if re.search(r"[0-9<>≤≥]", text) else
+                          "No directly checkable limit. Needs human judgment. Cite a selected line and explain the effect on each option.")
         return check
     metric, unit, threshold = limit
     op = match["op"].lower()
@@ -238,12 +293,19 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
     notes = scope_notes(evidence, metric, options, check, scoped)
     for item in evidence:
         meta = item.metadata
-        for offset, quote in enumerate(item.content.splitlines()):
+        for pending in meta.get("pending_readings", []):
+            if pending["metric"] == metric and meta["line_start"] <= pending["line"] <= meta["line_end"]:
+                check.rejected_options.extend([pending["option"]] if pending["option"] else options.values())
+                check.gaps.append(f"Unconfirmed {metric} on {meta['path']} line {pending['line']}. Review it first.")
+        for offset, quote, reading in reviewed_lines(item, metric):
             name, separator, value = quote.partition("|")
             option = options.get(name.strip().casefold()) if separator else "Proposal"
             raw = (value if separator else name).strip()
             line = (meta.get("line_start") or 1) + offset
-            binding = scoped.get((item.evidence_id, line))
+            if reading:
+                option = reading["option"]
+                raw = metric + " = " + reading["amount"]
+            binding = None if reading else scoped.get((item.evidence_id, line))
             if binding:
                 option, raw = binding.option, binding.reading
                 form = meta.get("workload")
@@ -339,7 +401,10 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                         continue
                 elif (scope and scope[1]) or required:
                     continue
+            # A separate numeric goal is neither an observation nor a withdrawal of the measured result.
             invalid = [n for n in related if WARNING.search(n) and not (
+                (reading and re.fullmatch(r"(?:the )?target(?: for [\w -]{1,80})? (?:was|is) "
+                                          r"\d+(?:\.\d+)? (?:duplicate charges?|rps|ms)\.?", n, re.I)) or
                 (wants_quote and n.lower().startswith("quoted ") and
                  (FACT.fullmatch(n[7:]) or FEE_FACT.fullmatch(n[7:]))) or
                 COST_UPDATE.fullmatch(n) or FEE_FACT.fullmatch(n) or re.fullmatch(
@@ -358,9 +423,24 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                     check.rejected_options.append(option)
                     check.gaps.append(f"{item.evidence_id} needs an unexpired observation.")
                     continue
+            if scoped_metric(metric):
+                definition = meta.get("definitions", {}).get(metric)
+                window = str(meta.get("time_window") or "")
+                weekly = metric != WEEKLY or re.fullmatch(
+                    r"(?:one |1 |a )?week(?: ending .+)?|(?:7|seven) days|weekly", window, re.I)
+                sample_conflict = (metric in DURATIONS and metric != "mean recovery time"
+                                   and re.search(r"\b(mean|average|mttr)\b", definition or "", re.I))
+                if (sample_conflict or not weekly or not definition or meta.get("origin") != "measurement"
+                        or not dated_observation(meta.get("observed_at")) or not meta.get("time_window")
+                        or not meta.get("environment") or not meta.get("methodology")
+                        or (workload and (not case.workload or not same_rate(workload, case.workload)))):
+                    check.rejected_options.append(option)
+                    check.gaps.append(f"{option} · {meta.get('path')} line {line} · Confirm matching event, "
+                                      "sample or service window and dated test conditions for " + metric + ".")
+                    continue
             if metric in COUNT_METRICS and (
                     (workload and (not case.workload or not same_rate(workload, case.workload)))
-                    or (meta.get("units") or "").lower() not in ("", "count", metric)
+                    or (not reading and (meta.get("units") or "").lower() not in ("", "count", metric))
                     or (meta.get("observed_at") and not dated_observation(meta["observed_at"]))):
                 check.rejected_options.append(option)
                 check.gaps.append(f"{item.evidence_id} needs a matching workload and valid event count.")
@@ -420,15 +500,25 @@ def assess(case: DecisionCase, run_id: str, target, evidence: list[Evidence]) ->
                 "SATISFIES" if meets else "VIOLATES")
             display = metric + ((" including " if scope[1] else " excluding ") + scope[0] if scope else "")
             suffix = " " + unit if unit else ""
+            if scoped_metric(metric):
+                display += " (" + meta["definitions"][metric] + ")"
             reason = (f"{option} {display} {measured}{suffix} "
                       f"{'meets' if meets else 'fails'} {op} {threshold}{suffix}.")
             check.citations.append(Citation(
                 evidence_id=item.evidence_id, source_id=meta["source_id"], snapshot=meta["snapshot"],
                 revision=meta.get("revision"),
-                location={**location(item), "quote_line": meta["line_start"] + offset}, quote=quote,
+                location={**location(item), "quote_line": meta["line_start"] + offset,
+                          **({k: reading[k] for k in ("start", "end", "raw", "reviewer", "version")} if reading else {}),
+                          **({"definition": meta["definitions"][metric]} if scoped_metric(metric) else {})}, quote=quote,
                 relation=relation if option == "Proposal" else "COMPARISON",
                 reason=reason, option=option, metric=metric, value=str(measured), meets=meets,
             ))
+    if scoped_metric(metric) and len({c.location.get("definition") for c in check.citations}) > 1:
+        check.gaps.append("Incompatible definitions. Confirm the same service, event and sample.")
+        check.rejected_options.extend(c.option for c in check.citations)
+        check.citations.clear()
+    if any("Unconfirmed " in gap for gap in check.gaps):
+        check.citations = [c for c in check.citations if c.option not in check.rejected_options or not c.meets]
     if not any(c.option == "Proposal" for c in check.citations):
         check.gaps.append(f"Measure proposal {metric} in {unit or 'the stated units'} against {op} {threshold}.")
     return check

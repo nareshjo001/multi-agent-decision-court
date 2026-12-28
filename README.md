@@ -21,7 +21,7 @@ Set-Location ..
 
 ### Verify the installation
 
-Use a fresh shell at the repository root with no database or provider overrides. Stop any other local servers on ports 5173 and 8000 before the browser test.
+Use a fresh shell at the repository root with no database or provider overrides. The browser test uses dedicated loopback ports 15173 and 18000. Leave those ports free.
 
 ~~~powershell
 .\.venv\Scripts\python.exe -m pytest
@@ -76,6 +76,16 @@ The ordinary review, graph, saved history, exports and What-If make zero model r
 - For an eligible target, select **Choose an optional challenge**. Select one dependency or reasoning claim, enter the affected group and select a line or indicate missing evidence. Check the preview and confirm. Demo responses are canned examples. Use new evidence to resolve a question. The advice selector alone cannot record a decision.
 - Under **Human decision**, choose an action and add notes. A modification or rejection requires an explanation. Accepting a hold acknowledges missing proof. Save the full record with **Download Markdown ADR**. Reopen the file locally in a text editor. To inspect the interactive source trail again, restart with the same database and select the version in **Run history**. There is no Markdown reimport.
 
+## Try a report with multiple options
+
+1. Open a new case for slow checkout. Set the workload to 600 RPS and the current system to Current monolith. Propose splitting into microservices. Add Modular monolith as an alternative.
+2. Use p95 latency < 300 ms as both a claim and a hard limit. Add Monthly cost <= $4000, Operational steps <= 8 and Rollback time <= 10 min as separate hard limits. In the draft, add a soft preference for independent catalog releases.
+3. Open Evidence & Documents and choose Measurement. Upload the synthetic Checkout report from the browser test or paste its contents. Enter staging, 600 RPS, a 30 minute window, warm replay and recovery drill, ms, p95 and 2026-12-18. Preview, add and include the excerpt.
+4. Confirm the shared rollback definition (one failed release to restored checkouts per build). Check each of the twelve highlighted spans against its named option. Link the two release judgments to the last line and explain them in your own words. Confirm inputs and run locally.
+5. Expect rejection on cost and effort, with a separate limited modular pilot. In What-If increase the budget to 5000, then separately reduce rollback time to 8 minutes. The first keeps the effort failure. The second removes the pilot. Neither signs off a rollout.
+
+Suggestions use a limited English vocabulary. Ambiguous options require a selection. If a label is wrong, omit the reading and supply clearer source material. Reviewers supply shared scope and test conditions. The checker cannot verify that those statements are true. A missing hard check blocks qualification. Review the original line in the graph. The option table and Markdown report separate measurements, reviewer judgments and follow-up experiments.
+
 ## What the checks mean
 
 | Example requirement | Example measured line | Conditions |
@@ -86,8 +96,11 @@ The ordinary review, graph, saved history, exports and What-If make zero model r
 | Restart survival >= 100% | Restart survival = 100% | Dated restart test with matching workload, %, method, environment and window |
 | Cost <= 10 | Cost = 8 | Use consistent currencies and units |
 | Operational steps <= 6 | Index only &#124; Operational steps = 2 | Measure each option's operating effort |
+| Rollback time <= 10 min | Rollback time = 540 s | Confirm one event and endpoint. Recovery time and mean recovery time are separate metrics. |
+| Deployments per week >= 3 | Deployments per week = 4 | Identify the service and a one-week measurement window. |
+| Manual interventions per release <= 2 | Manual interventions per release = 1 | Use the same case-local count name and release scope. |
 
-A line without an option prefix describes the proposal. Use the exact alternative name followed by a vertical bar. A matching line proves only what the supplied observation states. Zero observed staleness gives evidence for the tested workload, with no guarantee about future requests.
+In the explicit measured-line format only, a line without an option prefix describes the proposal. Use the exact alternative name followed by a vertical bar. A matching line proves only what the supplied observation states. Zero observed staleness gives evidence for the tested workload, with no guarantee about future requests.
 
 The reader accepts selected PDF, DOCX, text, log, JSON, code and configuration excerpts. See [the ingestion limits and extension list](backend/app/evidence/doc_ingestion.py). Limits include 2 MiB per file, 8 MiB per case, 24 sources, 128 excerpts and 120,000 extracted characters per case. Remove credentials before input. Exclusions can miss sensitive data. Code can show structure. The reviewer does not execute it or crawl the repository. Unrecognized claims need clarification or human review.
 

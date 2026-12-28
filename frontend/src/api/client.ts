@@ -1,5 +1,5 @@
 import http from 'axios';
-import { CaseResponse, VerdictData, ScenarioChange, ScenarioList, Scenario, DraftInput, GraphData, Portfolio, RunSummary, Trial, AuditEntry } from '../types';
+import { ObservationPreview, CaseResponse, VerdictData, ScenarioChange, ScenarioList, Scenario, DraftInput, GraphData, Portfolio, RunSummary, Trial, AuditEntry } from '../types';
 
 const env = (import.meta as ImportMeta & {env?: Record<string, string>}).env;
 export const secureOrigin = typeof window !== 'undefined' && window.location.protocol === 'https:';
@@ -29,6 +29,9 @@ if (secureOrigin) {
 const trialPath = (id: string, run: string) => API_BASE + '/cases/' + id + '/runs/' + run;
 
 export const apiClient = {
+  async observations(caseId:string, version:number, body:object): Promise<ObservationPreview> {
+    return (await axios.post(API_BASE + '/cases/' + caseId + '/observations', body, {params:{version}})).data;
+  },
   async previewTarget(draft: DraftInput): Promise<{limit:string; claim:boolean; hard:boolean}> {
     return (await axios.post(API_BASE + '/cases/preview/target', draft)).data;
   },

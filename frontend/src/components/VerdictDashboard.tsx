@@ -159,6 +159,22 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
               {readable(verdict.summary_verdict_rationale)}
             </p>
             {verdict.review && <div className="mt-4 space-y-2 break-words text-sm">
+              {r?.investigation && <div className="rounded-lg border border-indigo-300/40 bg-indigo-950/50 p-4">
+                <strong>Next investigation</strong><p className="mt-1">{r.investigation.summary}</p>
+              </div>}
+              {r?.comparison_table && <details className="rounded-lg bg-black/20 p-3">
+                <summary className="cursor-pointer font-semibold">Compare all options against the requirements</summary>
+                <div className="grid gap-4 py-3 md:grid-cols-2">
+                  {r.comparison_table.map(entry => <div className="space-y-2" key={entry.option}>
+                    <strong>{r.options?.find(o => o.option === entry.option)?.title || entry.option}</strong>
+                    {entry.cells.map(c => <div key={c.target_id}>
+                      {c.hard ? 'Required' : 'Preferred'} · {c.label}
+                      <p className="text-indigo-100">{[c.status, ...c.values, c.judgment].filter(Boolean).join(' · ')}</p>
+                    </div>)}
+                  </div>)}
+                </div>
+              </details>}
+              {r?.questions?.map(question => <p key={question}>Open question · {question}</p>)}
               {hold && <p>No option selected. Resolve the open questions before approval.</p>}
               {rejected && <p>Proposal rejected. No replacement selected.</p>}
               {r?.selected_option && <p>Selected option · {r.selected_option}</p>}
@@ -368,6 +384,9 @@ export const VerdictDashboard: React.FC<VerdictDashboardProps> = ({
         <summary className="cursor-pointer text-lg font-semibold">Options considered</summary>
         <div className="grid gap-3 md:grid-cols-3">
           {verdict.review.options.map(o => <div key={o.option} className="space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-4 text-sm">
+            {r?.investigation?.option === o.option && <p>{r.investigation.summary}</p>}
+            {r?.comparison_table?.find(entry => entry.option === o.option)?.cells.filter(c => c.judgment).map(c =>
+              <p key={c.target_id}>{c.judgment}</p>)}
             <p className="text-xs uppercase text-indigo-300">{o.option}</p><h4 className="font-semibold">{o.title}</h4>
             {!r?.checks.some(row => row.citations.some(c => c.option === o.option)) &&
               <p className="text-amber-200">Untested option · investigate before choosing</p>}

@@ -464,6 +464,7 @@ async def run_what_if_scenario(case_id: str, req: WhatIfRequest, db: AsyncSessio
     snapshot = dict(scenario_id=scenario_id, change=change, original_label=label,
                     input=decision.model_dump(mode="json"),
                     baseline=data["verdict"]["verdict"], baseline_reason=data["verdict"]["summary_verdict_rationale"],
+                    baseline_investigation=(data["verdict"].get("review") or {}).get("investigation"),
                     baseline_option=(data["verdict"].get("review") or {}).get("selected_option"))
     await db.commit()
     court = CourtOrchestrator(provider=provider)

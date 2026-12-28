@@ -209,11 +209,21 @@ export type ScenarioChange = ScenarioTarget & {proposed: string; run_id: string;
 export type ScenarioList = {targets: (ScenarioTarget & {label: string})[];
   scenarios: {scenario_id: string; change: ScenarioChange}[]};
 export type Scenario = {scenario_id: string; change: ScenarioChange; input: DecisionCaseData;
+  baseline_investigation?: {option:string|null; summary:string};
   baseline: string; baseline_option?: string | null; baseline_reason: string; original_label: string;
   result: {graph_data: GraphData; verdict: VerdictData; report: {markdown_content: string}}};
 
 export type ChallengeTarget = {kind: 'dependency' | 'reasoning'; id: string; statement: string};
+type SourceLine = {key:string; source:string; line:number; quote:string; evidence_id:string};
+export type ObservationPreview = {
+  readings:(SourceLine & {option:string; metric:string; raw:string; start:number; end:number; normalized:string})[];
+  definitions:string[]; options:string[]; checks:Record<string,string>; manual:string[];
+  lines:SourceLine[]; skipped:string[];
+};
 export interface ReviewState {
+  investigation?: {option:string|null; summary:string};
+  questions?:string[];
+  comparison_table?: {option:string; cells:{target_id:string; label:string; hard:boolean; values:string[]; status:string; judgment?:string}[]}[];
   dependencies?: {rules?: {policy?: string}};
   routing_version?: string;
   challenge_targets?: ChallengeTarget[];

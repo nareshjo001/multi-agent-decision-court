@@ -19,6 +19,8 @@ type Check = ReviewState['checks'][number];
 type Reading = Check['citations'][number];
 
 export function readingLabel(ref: Reading) {
+  if (ref.location?.raw) return [ref.option, ref.location.raw, ref.location.path, 'line ' + ref.location.quote_line,
+    ref.revision || ref.source_id?.slice(-8)].join(' · ');
   if (!ref.option) return 'Option unknown · ' + ref.quote;
   return ref.quote.split('|')[0].trim() === ref.option ? ref.quote : ref.option + ' · ' + ref.quote;
 }

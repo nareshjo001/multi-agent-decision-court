@@ -39,7 +39,7 @@ def explain_local(review, outcome):
                  "prior reader failures": "Open the revised output with the previous reader",
                  "operational steps": "Rehearse the complete revised runbook and count each step",
                  "monthly cost": "Reconcile charges for the same volume and fee scope"}
-        metric = next(c["metric"] for c in readings(breach, winner) if not c["meets"])
+        metric = next((c["metric"] for c in readings(breach, winner) if not c["meets"]), None)
         test = tests.get(metric, "Retest the revised proposal")
         outcome["next_check"] = f"{test}{load}. Require {limit} and recheck all other limits."
         return

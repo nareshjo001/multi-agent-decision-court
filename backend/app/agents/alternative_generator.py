@@ -76,7 +76,11 @@ class AlternativeGeneratorAgent:
             for row in rows:
                 refs = readings(row, name)
                 sources.extend(c["evidence_id"] for c in refs)
-                if not refs:
+                note = next((n for n in row["context"] if n.get("purpose") == "judgment" and n["option"] == name), None)
+                if note:
+                    sources.append(note["evidence_id"])
+                    (benefits if note["stance"] == "supports" else unmet).append(note["reason"])
+                elif not refs:
                     unmet.append(row["label"] + " unmeasured")
                 elif not all(c["meets"] for c in refs):
                     unmet.append(row["label"] + " missed or disputed")
